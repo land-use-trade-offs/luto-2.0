@@ -175,13 +175,14 @@ TEMPORARY: a choice of two while the bases are compared; one base year once it i
   stocking k (in place of LVSTK_K_FILE) and the feed per head it was calibrated with. Every other input is read from
   INPUT_DIR as for 2010. Each is chosen at its own read line in luto/data.py, {base year: file}[YR_CAL_BASE]; their
   block-mean caches carry '_2021' (input/_cache).
-  A 2020-21 run sets six settings together:
+  A 2020-21 run sets seven settings together:
     YR_CAL_BASE = 2021
     SIM_YEARS after 2021, e.g. [2022, 2023, 2024] + list(range(2025, 2051, 5)) (a year before the base year stops the run)
     STUBBLE_GRAZING = True                 (the 2020-21 livestock map is calibrated with sheep grazing cereal stubble)
     DEMAND_REANCHOR_TO_BASE_YEAR = True    (the demand file is built on the 2010 base)
     APPLY_DEMAND_MULTIPLIERS = False       (the AusTIMES demand multipliers are not carried to the 2020-21 base)
     HIR_EXISTING_PROJECTS = True           (the registered HIR projects close their land to new HIR)
+    CROP_GHG_INVENTORY_FIELDS = True       (crop residues, field burning and rice CH4 counted from the model's own crops)
   A 2010 run sets none of them: it takes the old inputs and every default.
 Any other year has no inputs: Data fails at the first of those read lines.
 '''
