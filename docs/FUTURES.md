@@ -5,6 +5,33 @@ Entries are in **descending date order** (newest first). Each entry stands on it
 
 ---
 
+## 20261130 — the report shows the existing HIR projects beside the model's new HIR
+
+### TL;DR
+
+With `HIR_EXISTING_PROJECTS` on, the registered HIR projects take room from the model's new HIR but appear nowhere in
+the report. To do (Jinzhu): an "Existing projects" item in the report, built the way existing renewable capacity is.
+
+### How it is now
+
+- The registered projects (carbon credit register, to FY2024) are a layer of their own, `Data.HIR_EXISTING_SHARE`
+  ({option: (lm, cell) share of the cell}). They are never part of the solution: `col_builder.am_space` lowers the
+  upper bound of HIR - Beef and HIR - Sheep on a cell to the land use's share less the projects' share.
+- The model's HIR is therefore always new regeneration, and the report shows only that.
+- The layer is one fixed area in every year: every project to FY2024 is taken as already there in 2021 (613,266 ha on
+  beef natural land and 989,862 ha on sheep natural land at RES5).
+
+### To do
+
+1. Follow the renewable pattern (`Existing Capacity`): patch the result array of dvar x matrix with an
+   `Existing projects` entry before `add_all`; never patch the dvar arrays or the DataFrame.
+2. Area first: the existing area per option, the same in every year.
+3. Carbon, if shown, is labelled as already inside the exogenous LULUCF series and is not added to the model's total.
+4. Only the project area on beef and sheep natural land can be shown this way (1.60 of the 6.66 Mha mapped); the rest
+   is on land where the model has no HIR.
+
+---
+
 ## 20261127 — the AusTIMES demand multipliers are not carried to the 2020-21 base
 
 ### TL;DR
