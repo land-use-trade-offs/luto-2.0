@@ -1028,9 +1028,9 @@ CO2E_KG_HA_SOIL is fertiliser N2O only (NIR 3.D.a.1, 3.D.b.1.i, 3.D.b.2.i); the 
 True: the three fields count with CROP_GHG_SCOPE_1, and Data stops if a crop column of the table lacks one. The
 ag-management options scale CO2E_KG_HA_SOIL only (each by its own multiplier), not these fields. Urea (3.H), liming
 (3.G) and pasture residues are not crop fields (NIR gives them no land-use split): they stay in the exogenous
-agriculture series. With True, the NIR leaves the three fields model (the crop leaves of 3.C, 3.D.a.4, 3.D.b.2.v and 3.F,
-luto.data.CROP_GHG_INVENTORY_NIR_CODES) leave the exogenous agriculture series, from the GHG target folder's
-scope_matrix.csv and series_components_long.csv (Data stops if they are missing); the target folder is not changed.
+agriculture series. With True, the NIR leaves the three fields model (the crop leaves of 3.C, 3.D.a.4, 3.D.b.2.v and 3.F)
+leave the exogenous agriculture series: Data subtracts the crop_fields_t_co2e column of series_agriculture_exogenous.csv,
+which input/Nick_build/scripts/ghg_targets.py builds with the series.
 False (default): CROP_GHG_SCOPE_1 alone and the exogenous series as read, as before.
 '''
 CROP_GHG_INVENTORY_FIELD_NAMES = ['CO2E_KG_HA_RESIDUES', 'CO2E_KG_HA_BURNING', 'CO2E_KG_HA_RICE_CH4']

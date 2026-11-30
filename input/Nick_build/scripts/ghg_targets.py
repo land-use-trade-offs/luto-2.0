@@ -33,7 +33,8 @@ ANGA_DEFAULTS_URL = ANGA_BASE + 'Defaults'
 DCCEEW_XLSX_URL = ('https://www.dcceew.gov.au/sites/default/files/documents/'
                    'australias-emissions-projections-2025-chart-data.xlsx')
 PIN = {
-    'anga_defaults_raw': 'dfb118e49a3676b2e6831414b1b763bae2631383784313f6d31075ea5ec9c430',
+    # the API's Defaults page changed after the first build (pin of 2026-11-30); the values below still match their own pins
+    'anga_defaults_raw': 'd785fabae691803c3a0d3e5c26c17c1ea7941d874cae7c333261b5af71e6a1f7',
     'dcceew_xlsx_raw': '594c37976cedf087f5dbbcbe53a73f704fb602abd45a615e8f9204242fbe25f1',
     # sha256 of the canonical text of the downloaded values: sorted lines "node_id,year,gas,repr(value)"
     'anga_all_gas_canonical': '28b37ae7d3551c2f2f4bb9d4e8662b9d5fcd048154eb2988b330a50d3e130984',
@@ -118,6 +119,11 @@ def check(name, digest):
         return
     if digest != PIN[name]:
         raise SystemExit(f'sha256 mismatch for {name}: expected {PIN[name]}, got {digest}')
+
+
+# The NIR sector 3 codes whose crop leaves LUTO's crop inventory fields model (settings.CROP_GHG_INVENTORY_FIELDS): rice
+# cultivation, crop residues (direct), crop residue leaching, field burning. Leaves under a pasture node are not crops.
+CROP_FIELD_NIR_CODES = ('3.C', '3.D.a.4', '3.D.b.2.v', '3.F')
 
 
 # ----------------------------------------------------------------------------- cache
@@ -450,6 +456,17 @@ def main():
     agx_share = {c: (ssum(lambda r, c=c: unmod(r) and r['dcceew_row'] == c, ANCHOR) / comm_nir[c][ANCHOR]
                      if comm_nir[c][ANCHOR] else 0.0) for c in comm_nir}
     AGXp = {y: math.fsum(agx_share[c] * ag_comm_p[c][y] for c in comm_nir) for y in YR_PROJ}
+    # the part of it LUTO can model from its own crops (settings.CROP_GHG_INVENTORY_FIELDS: crop residue N2O, field burning,
+    # rice CH4): the unmodelled leaves of CROP_FIELD_NIR_CODES (a code or its sub-codes) that are not under a pasture node,
+    # history and projection built as the series itself. LUTO subtracts this column from the series when it counts them.
+    def crop_field(r):
+        of_code = any(r['category_code'] == code or r['category_code'].startswith(code + '.') for code in CROP_FIELD_NIR_CODES)
+        under_pasture = any(node.split(' ', 1)[-1].strip() in ('Pasture', 'Pastures') for node in r['nir_path'].split(' > '))
+        return unmod(r) and of_code and not under_pasture
+    AGXC_h = {y: ssum(crop_field, y) for y in years}
+    agxc_share = {c: (ssum(lambda r, c=c: crop_field(r) and r['dcceew_row'] == c, ANCHOR) / comm_nir[c][ANCHOR]
+                      if comm_nir[c][ANCHOR] else 0.0) for c in comm_nir}
+    AGXCp = {y: math.fsum(agxc_share[c] * ag_comm_p[c][y] for c in comm_nir) for y in YR_PROJ}
     FOp = {y: off(buck_nir[FO][ANCHOR], DB[FO], y) for y in YR_PROJ}
     AOp = {y: conv(buck_nir[AO][ANCHOR], DB[AO], y) for y in YR_PROJ}
     FCp = {y: conv(buck_nir[FC][ANCHOR], DB[FC], y) for y in YR_PROJ}
@@ -492,7 +509,11 @@ def main():
                          'held flat at FY2040 (Nick: "Hold flat at 2040")', 'BINDING'])
         fn = {'AG': 'series_agriculture.csv', 'AG_EXO': 'series_agriculture_exogenous.csv', 'LULUCF_MOD': 'series_lulucf_modelled.csv',
               'LULUCF_EXO': 'series_lulucf_exogenous.csv'}[k]
-        write_csv(Path(a.out) / fn, hdr, rows)
+        if k == 'AG_EXO':                                   # its crop-field part, one more column (t CO2e), last so the others keep their place
+            crop_field_kt = [AGXC_h[y] for y in YR_HIST] + [AGXCp[y] for y in YR_PROJ] + [AGXCp[2040] for y in YR_HELD]
+            write_csv(Path(a.out) / fn, hdr + ['crop_fields_t_co2e'], [row + [fmt(kt * 1000, 3)] for row, kt in zip(rows, crop_field_kt)])
+        else:
+            write_csv(Path(a.out) / fn, hdr, rows)
 
     # ---- components long ----
     comp = []
