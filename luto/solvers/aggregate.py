@@ -127,13 +127,21 @@ def get_blobs(tables: Tables, area_r: np.ndarray, region2cell: xr.Dataset, type_
 
 
 def column_key(cols: xr.Dataset, type_id: np.ndarray, cell: np.ndarray, n_cells: int) -> np.ndarray:
-    """Every cell's key from its columns: the column types it holds, each with its base to ROUND_DECIMALS, and Riparian
-    Plantings' upper bound in its bin (``riparian_ub_bins``) — summed over the cell's columns, so the order of the columns
-    does not matter."""
+    """Every cell's key from its columns: the column types it holds, each with its base to ROUND_DECIMALS, Riparian
+    Plantings' upper bound in its bin (``riparian_ub_bins``) and the upper bound of HIR - Beef and HIR - Sheep as it is
+    — summed over the cell's columns, so the order of the columns does not matter.
+
+    The HIR bounds do not follow from the cell's base: a cell inside a registered project (settings.HIR_EXISTING_PROJECTS)
+    or without a regrowth rate (settings.HIR_REGROWTH_FROM_CREDIT_REGISTER) is capped while a cell with the same base is
+    not. A blob takes its smallest upper bound, so a capped cell would cap its whole blob (RES5, existing projects on:
+    2.8 Mha of beef and 2.5 Mha of sheep natural land closed to HIR beside the 1.6 Mha the projects hold)."""
     col_hash = mix(mix(type_id.astype(np.uint64)) ^ int_hash(np.round(cols['base'].values.astype(np.float64) * 10 ** settings.ROUND_DECIMALS)))
     riparian, bin_of_cap = riparian_ub_bins(cols)
     if bin_of_cap is not None:
         col_hash[riparian] = mix(col_hash[riparian] ^ int_hash(bin_of_cap))
+    hir_idx = [list(settings.AG_MANAGEMENTS).index(am) for am in ('HIR - Beef', 'HIR - Sheep')]
+    hir = (cols['block'].values == 'am') & np.isin(cols['am_idx'].values, hir_idx)
+    col_hash[hir] = mix(col_hash[hir] ^ int_hash(np.round(cols['ub'].values[hir].astype(np.float64) * 10 ** settings.ROUND_DECIMALS)))
     key = np.zeros(n_cells, dtype=np.uint64)
     np.add.at(key, cell, col_hash)                                                       # order-free over the cell's columns
     return key
@@ -142,8 +150,9 @@ def column_key(cols: xr.Dataset, type_id: np.ndarray, cell: np.ndarray, n_cells:
 def riparian_ub_bins(cols: xr.Dataset) -> tuple[np.ndarray, np.ndarray | None]:
     """(Riparian Plantings' columns, the natural-break bin of each one's upper bound), or (columns, None) with fewer than
     two distinct bounds. Every other upper bound follows from the cell's base (col_builder: the share its sources can
-    move), and the base is in the key; Riparian Plantings' is each cell's own stream share. That is a fact of
-    col_builder's bounds known here by name: a new upper bound that varies by cell would have to be added here too."""
+    move), and the base is in the key; Riparian Plantings' is each cell's own stream share, and the HIR options' follow
+    the registered projects and the regrowth rate (``column_key``). That is a fact of col_builder's bounds known here
+    by name: a new upper bound that varies by cell would have to be added here too."""
     riparian = (cols['block'].values == 'nonag') & (cols['k'].values == list(settings.NON_AG_LAND_USES).index('Riparian Plantings'))
     caps = cols['ub'].values[riparian].astype(np.float64)
     n_bins = min(settings.CELL_GROUPING_RIPARIAN_BINS, np.unique(caps).size)
