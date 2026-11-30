@@ -115,13 +115,6 @@ def side_of_parts(parts: dict, subterms: dict, side: str) -> np.ndarray:
     return total
 
 
-def get_crop_ghg_scope_1_fields() -> list:
-    """The crop emission fields kept under settings.USE_GHG_SCOPE_1: settings.CROP_GHG_SCOPE_1, and with
-    settings.CROP_GHG_INVENTORY_FIELDS also settings.CROP_GHG_INVENTORY_FIELD_NAMES (crop residue N2O, field burning,
-    rice CH4)."""
-    return settings.CROP_GHG_SCOPE_1 + (settings.CROP_GHG_INVENTORY_FIELD_NAMES if settings.CROP_GHG_INVENTORY_FIELDS else [])
-
-
 def get_ghg_crop(data:Data, lu, lm, aggregate):
     """Return crop GHG emissions <unit: t/cell>  of `lu`+`lm` in `yr_idx` 
     as (np array|pd.DataFrame) depending on aggregate (True|False).
@@ -135,7 +128,7 @@ def get_ghg_crop(data:Data, lu, lm, aggregate):
     Returns
         np.array or pd.DataFrame: Crop GHG emissions <unit: t/cell>  of `lu`+`lm` in `yr_idx`.
 
-    Crop GHG emissions include (under settings.USE_GHG_SCOPE_1 only the get_crop_ghg_scope_1_fields() fields):
+    Crop GHG emissions include (under settings.USE_GHG_SCOPE_1 only the scope-1 fields, see below):
         - 'CO2E_KG_HA_CHEM_APPL'
         - 'CO2E_KG_HA_CROP_MGT'
         - 'CO2E_KG_HA_CULTIV'
@@ -155,7 +148,9 @@ def get_ghg_crop(data:Data, lu, lm, aggregate):
         # Get the data column {ghg_rs: r -> each pixel,  s -> each GHG source}: the (lm, lu) sources, over (field, cell)
         ghg_fs = data.AGGHG_CROPS.sel(lm=lm, lu=lu)
         if settings.USE_GHG_SCOPE_1:
-            ghg_fs = ghg_fs.isel(field=np.isin(ghg_fs['field'].values, get_crop_ghg_scope_1_fields()))
+            # the scope-1 crop fields: CROP_GHG_SCOPE_1, and with CROP_GHG_INVENTORY_FIELDS also crop residue N2O, field burning and rice CH4
+            scope_1_fields = settings.CROP_GHG_SCOPE_1 + (settings.CROP_GHG_INVENTORY_FIELD_NAMES if settings.CROP_GHG_INVENTORY_FIELDS else [])
+            ghg_fs = ghg_fs.isel(field=np.isin(ghg_fs['field'].values, scope_1_fields))
         ghg_rs = ghg_fs.to_pandas().T.copy()                            # DataFrame (cell, source), its own copy (scaled in place below)
 
         # Convert kg CO2e per ha to tonnes. 
