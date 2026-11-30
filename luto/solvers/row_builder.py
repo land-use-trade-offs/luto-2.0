@@ -535,7 +535,10 @@ def get_GBF8_targets(inputs: RowInputs, support: ColSupport):
 
 
 def get_ag_mgt_adoption(inputs: RowInputs, cols: xr.Dataset):
-    """One row per (option, land use) whose limit is under 100 %: Σ X_am - limit · Σ X_ag ≤ 0.
+    """One row per (option, land use) whose limit is under 100 %: Σ hectares · X_am - limit · Σ hectares · X_ag ≤ 0.
+
+    The limit is a share of the land use's AREA (the adoption curves and the observed caps are area ratios), so every
+    column counts with the hectares its whole share stands for, as in the regional adoption rows.
 
     At a limit of 100 % or more no row is built: it would say Σ X_am ≤ Σ X_ag, which the ag-mgt link rows already say
     column by column (X_am ≤ X_ag, one row per am column; ``get_ag_mgt_link``). Such a row restricts nothing, and it
@@ -548,6 +551,7 @@ def get_ag_mgt_adoption(inputs: RowInputs, cols: xr.Dataset):
     am_idx  = cols['am_idx'].values[am]
     j_idx   = cols['j_idx'].values[am]
     ag_j    = cols['j'].values[ag]
+    hectares = inputs.real_area[cols['cell'].values].astype(np.float64)  # the hectares a column's whole share stands for
     row_idx = []
     col_idx = []
     vals = []
@@ -567,7 +571,7 @@ def get_ag_mgt_adoption(inputs: RowInputs, cols: xr.Dataset):
             ag_cols = ag[ag_j == j]                                               # the ag columns of j: both lm, dry first, cells ascending
             row_idx += [np.full(am_cols.size, row), np.full(ag_cols.size, row)]
             col_idx += [am_cols, ag_cols]
-            vals += [np.ones(am_cols.size), np.full(ag_cols.size, -adoption_limit)]
+            vals += [hectares[am_cols], -adoption_limit * hectares[ag_cols]]
             names.append(f"const_ag_man_adoption_limit_{option}_{j}".replace(" ", "_"))
             key_am.append(option_idx)
             key_lu.append(j)
