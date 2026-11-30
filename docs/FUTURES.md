@@ -5,6 +5,42 @@ Entries are in **descending date order** (newest first). Each entry stands on it
 
 ---
 
+## 20261130 — a fractional base state for 2020-21, from the 250 m national land-use map
+
+### TL;DR
+
+The 2020-21 base map gives each 1 km cell one land use, although its source (NLUM v7.1) is at 250 m and a cell holds
+16 to 20 pixels. To do, after the 2020-21 base is complete and tested: keep each cell's shares from the 250 m map as
+the starting state, instead of forcing one land use per cell.
+
+### How it is now
+
+- `nlum_map.py` puts every 250 m pixel into its 1 km cell, then hands whole cells to classes within each SA2 so that
+  each class keeps its area. A cell's minority classes are moved to other cells.
+- The solver already works on shares: at `RESFACTOR > 1` a model cell is a block of cells and its base state is a set
+  of shares, each its own source. A fractional start at RES1 is the same design one level down.
+
+### The case, measured on the 2020-21 raster (seven groups of classes)
+
+- 73.7 % of cells are a single group; 24.2 % hold two or more.
+- 48.3 of 768.3 Mha (6.3 %) is not its cell's largest group: the area a one-class map must move elsewhere.
+- The rangelands are pure (native grazing 3 %, unallocated natural 5 % in a minority position). The farming zone is
+  not: cereals 12 %, modified pasture 14 %, the other crops 45 %.
+- 10.3 % of cells are partly inside and partly outside the model.
+- Counted by the 28 land uses the cells are more mixed than by these seven groups.
+
+### What it takes
+
+1. The build chain after the map (livestock typing, eligibility, emission factors, the HIR layers) assumes one land
+   use per cell; each needs a share-based form. Livestock type and irrigation become shares too.
+2. In LUTO, the readers of the map as one code per cell (the Destocked rule, the report maps, the masks built from
+   `LUMAP`); coarse runs already use an approximation there.
+3. Model size: about 1.35 groups per cell on average, so at least a third more land-use columns at RES1, all in the
+   farming zone; and fewer cells alike for cell grouping.
+4. Try it on one region first, for the effect on model size and results.
+
+---
+
 ## 20261130 — the report shows the existing HIR projects beside the model's new HIR
 
 ### TL;DR
