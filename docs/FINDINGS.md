@@ -5,6 +5,84 @@ Entries are in **descending date order** (newest first).
 
 ---
 
+## 20261127 — water rows with a negative limit put Gurobi's barrier into "Numerical trouble" on whole RES1 years; LUTO unchanged
+
+### TL;DR
+
+On Gadi's CPU (LUTO's own homogeneous barrier, crossover on), 11 years of Xinhao's Paper 2 RES1 runs ended their barrier
+in `Numerical trouble encountered` at iteration 375–412, and Gurobi then ran simplex for 2–6 h. Elimination on the exact
+model of one of them (`GHG_off_BIO_off_CUT_50_SSP585`, 2027) found the cause in the **water rows whose limit is
+negative**. Without them the model solves in 343 barrier iterations, with the same objective. None of the 13 water rows
+binds in these years (shadow price 0 in 2024–2026). LUTO is unchanged: skipping the negative-limit rows was tried
+and taken back, because bound propagation cannot prove them redundant (below).
+
+### Where it showed
+
+- Hugemem runs (`SOLVER=gurobi`, 24 cores), 2026-11-27. GHG-off runs from 2024 to 2029: SSP126 2024 and 2029, SSP585
+  2025 and 2027, CO2_on 2024–2026, DP_on 2025 and 2027, BIO high CUT_10 2027. BIO-off GHG runs in their price-0 years
+  (`GHG_low_BIO_off_CUT_50` 2017, `GHG_high_BIO_off_CUT_50_CO2_on` 2015), with the GHG row left out.
+- The GPU path never hit it: cuOpt's barrier on the same LP, then Gurobi's push from cuOpt's point.
+
+### The elimination
+
+Method and tool: `docs/CLAUDE_SKILL/diagnose_infeasible_or_numerical.md` (`diagnose_mps.py`, unchanged). The model was
+exported with `WRITE_DEBUG_MPS` from the run's 2026 checkpoint.
+- Size: 5,980,517 rows, 8,258,990 columns, 32 M entries.
+- Row families: demand 27, ag_mgt_adoption 59, water 13, and the structural rows.
+
+Every solve: 24 threads, the run's settings, stopped at the first `Numerical trouble` / `Sub-optimal` message.
+
+| Solve | Rows removed | Result |
+|---|---|---|
+| as exported | - | Numerical trouble at 412 iterations (the run itself: at 400, 16 threads) |
+| zero objective (`feas`) | - | solved, 23 iterations |
+| a violation column on every wide row (`relax`) | - | total violation 1.9e-12: feasible |
+| all demand rows | 27 | solved, 63 iterations, objective 774,149: 26× the optimum, another problem, no evidence |
+| all ag_mgt_adoption rows | 59 | Numerical trouble at 391 |
+| **all water rows** | 13 | **solved, 320 iterations, objective 29,701.3** |
+| Murray-Darling water row (the model's smallest entry, 7.7e-10) | 1 | Numerical trouble at 383 |
+| Tasmania water row (redundant on the column box) | 1 | Numerical trouble at 412 |
+| **the 4 water rows with a negative limit** (South West Coast, Tasmania, South Australian Gulf, Pilbara-Gascoyne) | 4 | **solved, 343 iterations, objective 29,699.8** |
+| one of them: South West Coast / SA Gulf / Pilbara | 1 | solved, 288 / 299 / 392 iterations |
+| the 9 water rows with a positive limit (the 4 negative kept) | 9 | Sub-optimal termination at 524 |
+
+The objectives of the solves that converge differ by at most 0.02 % (29,694.7 to 29,701.3). That is barrier without
+crossover at BarConvTol 1e-5, not a change of the optimum.
+
+### Reading
+
+- The constraints are consistent; the trouble is in reaching the optimum.
+- No single row is wrong:
+  - removing any one of three negative-limit rows is enough;
+  - removing Tasmania alone is not;
+  - keeping only the four still fails.
+- The model sits on the edge of what barrier can do, and the negative-limit rows push it over. The guide calls this
+  the borderline case.
+- Why a limit is negative: a water row says "net yield of the region's LUTO cells ≥ the region's target inside the LUTO
+  area". That target is the region's target less the yield outside the area, and it is below zero where the outside
+  yields more than the whole target.
+- What the rows look like: they are wide. South West Coast has 389,950 entries, 7.7 % of them negative, |a| from 1.1e-6
+  to 154.
+- They did not bind: every water row had shadow price 0 in 2024–2026 of that run.
+
+### Why the rows stay
+
+- Skipping them (`row_builder.get_water` building a row only for a limit of zero or more) was written and taken back
+  the same evening: it is a modelling choice, not an exact reduction.
+- Bound propagation does not license it. `bound_report_2027.csv` lists Tasmania alone as redundant, on the column box
+  (activity [-2.29 M, 49.97 M] ML against a limit of -10.21 M) and under the implied bounds. The other three negative
+  rows straddle their limit: some feasible point breaks them.
+- Tasmania is the one row whose removal does not cure the barrier. A drop that bound propagation proves exact
+  (`BOUND_PROP_DROP_FAMILIES = ['water']`; empty in these runs) would therefore not help either.
+- The rows that do matter are slack at the optimum (shadow price 0) but not redundant. Leaving one out would free a
+  region whose net yield inside the area fell below its negative limit.
+- A solve without them is exact only when its solution meets every one of them; a check after the solve can say so.
+- Xinhao's Paper 2 runs keep the skip (their own copy of the code, from 2026-11-27 21:20; Jinzhu: "保留"). Their CPU
+  runs need it. Each run's outputs are checked afterwards: every region with a negative limit must have its net yield
+  inside the area at or above that limit in every year.
+
+---
+
 ## 20261126 — the demand file does not fit the 2020-21 base: a run on it loses 489 billion AUD in its first step; re-anchoring is a stopgap, the fix is a demand model that starts in 2020
 
 ### TL;DR
