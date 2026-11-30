@@ -919,12 +919,3 @@ def get_agricultural_management_ghg_matrices(data:Data, yr_idx, separate=False) 
         'Onshore Wind': onshore_wind_ghg_impact
     }
 
-
-def get_agricultural_management_ghg_matrices_on_rows(data: Data, yr_idx) -> dict[str, np.ndarray]:
-    """{option: GHG matrix <unit: t/cell>} of the sub-terms on a constraint row (AG or LULUCF): the reported-only
-    sub-terms (energy and lifecycle under the scope-1 filter) left out. Without the filter, every sub-term."""
-    out = {}
-    for am, parts in get_agricultural_management_ghg_matrices(data, yr_idx, separate=True).items():
-        on_rows = {name: arr for name, arr in parts.items() if subterm_row(AG_MAN_GHG_SUBTERMS[am][name]) != REPORTED}
-        out[am] = sum_parts(on_rows)
-    return out
