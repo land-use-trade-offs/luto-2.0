@@ -112,6 +112,7 @@ class RowInputs:
     commodity_names: list[str]                                          # commodity names (data.COMMODITIES order)
     offland_ghg: float                                                  # target-year GHG emissions from off-land commodities (tCO2e), all types; 0.0 when GHG limits are off
     offland_ghg_energy: float                                           # ... the part of it outside OFFLAND_GHG_SCOPE_1: on-farm energy CO2 (direct and embedded; not NIR 3)
+    offland_ghg_on_ag: float                                            # ... the part of it on the ag row: all of it, less the energy CO2 when the scope-1 filter reports that on no row
     lu2pr_pj: np.ndarray                                                # conversion matrix: product (p) × land use (j)
     pr2cm_cp: np.ndarray                                                # conversion matrix: commodity (c) × product (p)
     limits: dict                                                        # raw constraint targets for the target year (see get_limits)
@@ -123,14 +124,6 @@ class RowInputs:
     @property
     def ncms(self):
         return len(self.commodity_names)
-
-    @property
-    def offland_ghg_on_ag(self):
-        """The off-land emissions on the ag row: all of them, less the energy CO2 when the scope-1 filter reports it on
-        no row (ag_ghg.subterm_row)."""
-        if ag_ghg.subterm_row(ag_ghg.ENERGY) == ag_ghg.REPORTED:
-            return self.offland_ghg - self.offland_ghg_energy
-        return self.offland_ghg
 
 
 def get_ghg_side(parts: dict, subterms: dict, side: str) -> np.ndarray:
@@ -339,6 +332,8 @@ def get_row_inputs(data: Data, base_year: int, target_year: int) -> RowInputs:
         if settings.GHG_EMISSIONS_LIMITS != 'off'
         else 0.0
     )
+    # under the scope-1 filter the energy CO2 is reported on no row (ag_ghg.subterm_row), so it is not on the ag row
+    offland_ghg_on_ag = offland_ghg - offland_ghg_energy if ag_ghg.subterm_row(ag_ghg.ENERGY) == ag_ghg.REPORTED else offland_ghg
 
     return RowInputs(
         base_year=base_year,
@@ -395,6 +390,7 @@ def get_row_inputs(data: Data, base_year: int, target_year: int) -> RowInputs:
         commodity_names=data.COMMODITIES,
         offland_ghg=offland_ghg,
         offland_ghg_energy=offland_ghg_energy,
+        offland_ghg_on_ag=offland_ghg_on_ag,
         lu2pr_pj=data.LU2PR,
         pr2cm_cp=data.PR2CM,
         limits=limits,
