@@ -43,18 +43,25 @@ BIO_HABITAT_CONTRIBUTION_LOOK_UP = {j: bio_contribution_j, ...}
 
 ### 1.4 Savanna burning (LDS correction)
 
-Cells eligible for savanna burning (`SAVBURN_ELIGIBLE`) operate under a **late dry season (LDS)** fire regime by default. LDS fires suppress biodiversity relative to the ideal early dry season (EDS) fire regime. The `BIO_CONTRIBUTION_LDS = 0.75` factor means a savburn cell only contributes 75% of its raw biodiversity value under the default regime. When EDS savanna burning is applied as an agricultural management, the full value is recovered.
+Cells eligible for savanna burning (`SAVBURN_ELIGIBLE`) operate under a **late dry season (LDS)** fire regime by default. LDS fires suppress biodiversity relative to the ideal early dry season (EDS) fire regime. The `BIO_CONTRIBUTION_LDS = 0.75` factor means a savburn cell only contributes 75% of its raw biodiversity value under the default regime. When EDS savanna burning is applied as an agricultural management, most of it is recovered (below).
 
-This correction is baked into `BIO_GBF2_BASE_YR`:
+The penalty is applied the way the GBF3 / GBF4 / GBF8 layers apply it, to the cell's weight — 25 % of the cell's
+value, not 25 % of its area (decided 2026-12-03) — and the GBF2 row and its base-year score use the SAME weights:
 
 ```python
-BIO_GBF2_BASE_YR[r] = (
-    sum_j sum_m bio_contr[j] * AG_L_MRJ[m,r,j] * BIO_GBF2_MASK[r] * REAL_AREA[r]
-    - SAVBURN_ELIGIBLE[r] * BIO_GBF2_MASK[r] * (1 - BIO_CONTRIBUTION_LDS) * REAL_AREA[r] * AG_MASK_PROPORTION_R[r]
-)
+BIO_GBF2_MASK_LDS[r] = BIO_GBF2_MASK[r] * (BIO_CONTRIBUTION_LDS if SAVBURN_ELIGIBLE[r] else 1)
+BIO_GBF2_BASE_YR[r]  = sum_j sum_m bio_contr[j] * AG_L_MRJ[m,r,j] * BIO_GBF2_MASK_LDS[r] * REAL_AREA[r]
 ```
 
-The second term subtracts the LDS penalty from cells where savanna burning applies at the base year — lowering the effective base-year score, which in turn raises the restoration target.
+So the GBF2 row at the base-year land use reads exactly `BIO_GBF2_BASE_YR.sum()`: the target starts where the
+model starts. Until 2026-12-03 the row's weights had no penalty (`BIO_GBF2_MASK × REAL_AREA`) while the base year
+subtracted a flat `SAVBURN_ELIGIBLE × MASK × (1 − LDS) × REAL_AREA × AG_MASK_PROPORTION_R`: the row started above
+the target's base by that amount, 8–33 % of the 2030 restoration met with no change (RES1: 0.64 Mha of 8.0 for
+MNES_likely at cut 10 / AG_UNIFORM, 2.3 Mha of 7.1 for Suitability at cut 15). GBF2 runs before and after are
+not comparable. Early-dry-season burning (the ag-management option) adds `1 − LDS` to the contribution, so a
+burnt cell reads `LDS × (bio_contr + 1 − LDS)` — like GBF3 / GBF4 / GBF8, exact only where `bio_contr = LDS`.
+
+The pre-1750 `baseline` keeps the unpenalised mask: before 1750 there was no late-dry-season penalty.
 
 ---
 
@@ -67,7 +74,7 @@ The second term subtracts the LDS penalty from cells where savanna burning appli
 | Symbol | Definition | Code |
 |--------|-----------|------|
 | **baseline** | Maximum achievable score (all priority cells at pre-1750 condition) | `(BIO_GBF2_MASK * REAL_AREA * AG_MASK_PROPORTION_R).sum()` |
-| **base_yr** | Actual score in 2010 under observed land use, including LDS correction | `BIO_GBF2_BASE_YR.sum()` |
+| **base_yr** | What the GBF2 row reads at the base-year land use (savanna penalty in the weights, §1.4) | `BIO_GBF2_BASE_YR.sum()` |
 | **degradation** | Gap between baseline and base year | `baseline − base_yr` |
 
 ### Target schedule
@@ -117,7 +124,7 @@ score = Σ_r Σ_j  GBF2_area[r] × bio_contr[j] × X_ag[j,r]   (agricultural)
       + Σ_r Σ_k  GBF2_area[r] × bio_contr_nonag[k] × X_nonag[k,r]   (non-agricultural)
 ```
 
-where `GBF2_area[r] = BIO_GBF2_MASK[r] × REAL_AREA[r]` (hectares inside the priority mask).
+where `GBF2_area[r] = BIO_GBF2_MASK_LDS[r] × REAL_AREA[r]` (hectares inside the priority mask, × `BIO_CONTRIBUTION_LDS` on savanna-burning-eligible cells; `get_GBF2_MASK_area`).
 
 The constraint is:
 
@@ -127,7 +134,7 @@ score ≥ target(yr_cal)          [hard constraint]
 
 It is always hard: there is no soft option.
 
-Cells are pre-filtered to `GBF2_mask_idx = where(BIO_GBF2_MASK_LDS)` — only cells within the priority mask (with the LDS adjustment applied) enter the constraint. This keeps the LP matrix sparse.
+Cells outside the priority mask weigh 0 and leave the row as stored zeros (`row_builder.contract`), so the row is only as wide as the mask.
 
 ---
 
@@ -153,15 +160,12 @@ This is identical to the `degradation` used in `get_GBF2_target_for_yr_cal`, ens
 **Agricultural land uses (ag):**
 
 ```python
-xr_gbf2_ag = priority_degraded_area_score_r * (
-    ag_impact_j * (ag_dvar_mrj − BASEYEAR_dvar)          # change in ag score
-    + savburn_eligible_r * (1 − BIO_CONTRIBUTION_LDS) * BASEYEAR_dvar   # LDS correction
-)
+xr_gbf2_ag = priority_degraded_area_score_r * ag_impact_j * (ag_dvar_mrj − BASEYEAR_dvar)   # change in ag score
 ```
 
-- `priority_degraded_area_score_r = BIO_GBF2_MASK × REAL_AREA` per cell.
+- `priority_degraded_area_score_r = get_GBF2_MASK_area(data) = BIO_GBF2_MASK_LDS × REAL_AREA` per cell — the row's own weights.
 - `ag_dvar_mrj` is the solver's land-use allocation at `yr_cal`; `BASEYEAR_dvar` is the 2010 allocation. Both are masked at cells where the total allocation is < 1% (threshold 0.01), preventing masking-induced bias in the subtraction.
-- The **savanna-burning correction** adds back the LDS penalty embedded in `BIO_GBF2_BASE_YR`. Without it, cells where savburn applies would appear to have been "degraded" more than the solver acknowledges, causing the reported sum to fall ~3 pp short of the restoration target.
+- No savanna term: the weights carry the penalty as `BIO_GBF2_BASE_YR` does, so the base-year land use scores exactly `BIO_GBF2_BASE_YR` and the change is the restoration. (Until 2026-12-03 the report added `savburn × (1 − LDS) × base_dvar` back, which reported the row's head start over the target's base as restoration.)
 
 **Non-agricultural land uses (non-ag):**
 
@@ -225,7 +229,8 @@ settings.py
           ▼
 data.py   (load phase)
   BIO_GBF2_MASK          ← bio_quality_raw ≥ conservation_performance_curve[cut]
-  BIO_GBF2_BASE_YR       ← einsum(bio_contr, AG_L_MRJ, MASK, REAL_AREA) − LDS_correction
+  BIO_GBF2_MASK_LDS      ← MASK × LDS on savanna-burning-eligible cells
+  BIO_GBF2_BASE_YR       ← einsum(bio_contr, AG_L_MRJ, MASK_LDS, REAL_AREA)
   BIO_HABITAT_CONTRIBUTION_LOOK_UP  ← HCAS lookup per land-use code
           │
           ├──► get_GBF2_target_for_yr_cal(yr_cal)
@@ -234,8 +239,7 @@ data.py   (load phase)
           │
           ▼
 input_data.py (pre-solve)
-  GBF2_mask_area_r  = BIO_GBF2_MASK × REAL_AREA    (no AG_MASK_PROPORTION_R)
-  GBF2_mask_idx     = where(BIO_GBF2_MASK_LDS)
+  GBF2_mask_area_r  = BIO_GBF2_MASK_LDS × REAL_AREA    (no AG_MASK_PROPORTION_R)
   limits["GBF2"]    = get_GBF2_target_for_yr_cal(yr_cal)
           │
           ▼
@@ -246,9 +250,9 @@ solver.py  _add_GBF2_constraints()
           ▼
 write_output.py  write_biodiversity_GBF2_scores()
   denom  = baseline − BIO_GBF2_BASE_YR.sum()
-  ag     = MASK×AREA × (bio_contr×(dvar_yr − base_dvar) + savburn×(1−LDS)×base_dvar)
-  non_ag = MASK×AREA × non_ag_bio_contr × non_ag_dvar
-  am     = MASK×AREA × am_bio_contr × am_dvar
+  ag     = MASK_LDS×AREA × bio_contr × (dvar_yr − base_dvar)
+  non_ag = MASK_LDS×AREA × non_ag_bio_contr × non_ag_dvar
+  am     = MASK_LDS×AREA × am_bio_contr × am_dvar
   Relative_Contribution_Percentage = component / denom × 100
   → CSV: biodiversity_GBF2_priority_scores_{yr_cal}.csv
 ```

@@ -370,10 +370,11 @@ score by 20% (compared to 'pre-1750' land), thus the biodiversity contribution o
 
 # Functions to calculate biodiversity scores for pre-1750 times.
 def get_GBF2_MASK_area(data:Data) -> np.ndarray:
-    """The GBF2 priority-degraded-area mask weighted by real area, per cell; empty when GBF2 is off."""
+    """The GBF2 priority-degraded-area mask weighted by real area, per cell, with the late-dry-season savanna
+    penalty (BIO_GBF2_MASK_LDS, as data.BIO_GBF2_BASE_YR); empty when GBF2 is off."""
     if settings.GBF2_TARGET == 'off':
         return np.empty(0)
-    return data.BIO_GBF2_MASK * data.REAL_AREA.values
+    return data.BIO_GBF2_MASK_LDS * data.REAL_AREA.values
 
 def get_GBF3_NVIS_matrices_vr(data:Data) -> xr.DataArray:
     """

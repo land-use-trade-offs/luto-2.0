@@ -3476,21 +3476,11 @@ def write_biodiversity_GBF2_scores(data: Data, yr_cal, path):
         - float(data.BIO_GBF2_BASE_YR.sum())
     )
 
-    # Savanna-burning correction: LDS-treated cells have a lower effective base-year bio contribution,
-    # so their restoration contribution must be increased by (1 - BIO_CONTRIBUTION_LDS) * base_dvar.
-    savburn_eligible_r = xr.DataArray(
-        data.SAVBURN_ELIGIBLE.values.astype(np.float32),
-        dims=['cell'],
-        coords={'cell': range(data.NCELLS)}
-    ).assign_coords(region_NRM=('cell', data.REGION_NRM_NAME))
-
     # Calculate xarray biodiversity GBF2 scores;
-    #   ag: (current - base) relative to the solver-consistent base year, including savburn correction.
+    #   ag: (current - base): the weights carry the savanna penalty as BIO_GBF2_BASE_YR does, so the base-year
+    #       land use scores exactly BIO_GBF2_BASE_YR and the change is the restoration.
     #   non-ag and am: absolute score (zero in base year 2010).
-    xr_gbf2_ag      = priority_degraded_area_score_r * (
-        ag_impact_j * (ag_dvar_mrj - BASEYEAR_dvar)
-        + savburn_eligible_r * (1 - settings.BIO_CONTRIBUTION_LDS) * BASEYEAR_dvar
-    )
+    xr_gbf2_ag      = priority_degraded_area_score_r * ag_impact_j * (ag_dvar_mrj - BASEYEAR_dvar)
     xr_gbf2_non_ag  = priority_degraded_area_score_r * non_ag_impact_k * non_ag_dvar_rk
     xr_gbf2_am      = priority_degraded_area_score_r * am_impact_ajr * am_dvar_amrj
 

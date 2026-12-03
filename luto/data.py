@@ -1701,26 +1701,22 @@ class Data:
                 bio_quality_raw >= gbf2_cut if settings.RESFACTOR == 1
                 else self.block_mean((bio_quality_fullres >= gbf2_cut) & self.LUMASK)
             )   # RESFACTOR > 1: the share of the block's land-use cells in the priority area (as AG_L_MRJ), so x REAL_AREA is its area
+            # The priority area as the GBF2 row weighs it: a savanna-burning-eligible cell burns late by default and
+            #   keeps BIO_CONTRIBUTION_LDS of its value, as in the GBF3 / GBF4 / GBF8 layers
             self.BIO_GBF2_MASK_LDS = np.where(
                 self.SAVBURN_ELIGIBLE.values,
                 self.BIO_GBF2_MASK  - (self.BIO_GBF2_MASK * (1 - settings.BIO_CONTRIBUTION_LDS)),
                 self.BIO_GBF2_MASK
             )
 
-            self.BIO_GBF2_BASE_YR = (
-                np.einsum(
-                    'j,mrj,r,r->r',
-                    np.array(list(self.BIO_HABITAT_CONTRIBUTION_LOOK_UP.values())),
-                    self.AG_L_MRJ,      # lumap in proportion representation if resfactored
-                    self.BIO_GBF2_MASK,
-                    self.REAL_AREA.values
-                ) - (
-                    self.SAVBURN_ELIGIBLE.values
-                    * self.BIO_GBF2_MASK
-                    * (1 - settings.BIO_CONTRIBUTION_LDS)
-                    * self.REAL_AREA.values
-                    * self.AG_MASK_PROPORTION_R
-                )
+            # The base-year score is what the GBF2 row reads at the base-year land use (same weights), so the
+            #   target starts where the model starts
+            self.BIO_GBF2_BASE_YR = np.einsum(
+                'j,mrj,r,r->r',
+                np.array(list(self.BIO_HABITAT_CONTRIBUTION_LOOK_UP.values())),
+                self.AG_L_MRJ,      # lumap in proportion representation if resfactored
+                self.BIO_GBF2_MASK_LDS,
+                self.REAL_AREA.values
             )
 
 
