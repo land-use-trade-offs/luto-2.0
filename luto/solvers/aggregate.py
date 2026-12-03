@@ -73,6 +73,11 @@ def group_tables(tables: Tables, area_r: np.ndarray, region2cell: xr.Dataset) ->
     """The step's tables grouped: the blobs (``get_blobs``), the transform (``aggregate``), then the grouped wide rows'
     range narrowed when asked (``condition_grouped``)."""
     print('Grouping the cells...', flush=True)
+    n_gbf8_rows = int((tables.rows['family'].values == 'GBF8').sum())
+    if n_gbf8_rows:
+        print(f'⚠ WARNING: CELL_GROUPING with {n_gbf8_rows:,} GBF8 species row(s): every species row splits the blobs by its '
+              f'footprint, so many rows leave little of the grouping (measured at RES1 with 73 rows: 2.5x fewer nonzeros, '
+              f'no faster than the full model, 2.8 % loss).', flush=True)
     start = time.time()
     type_id = get_column_types(tables.cols)                                                # once: the blobs and the transform both read it
     blob_of_cell = get_blobs(tables, np.asarray(area_r, dtype=np.float64), region2cell, type_id)
@@ -90,16 +95,14 @@ def group_tables(tables: Tables, area_r: np.ndarray, region2cell: xr.Dataset) ->
 
 
 def check_grouping_settings() -> None:
-    """What the first version of the grouping cannot run with (raise), and what it runs with at a known cost (warn)."""
+    """What the first version of the grouping cannot run with (raise), and what it runs with at a known cost (warn).
+    The GBF8 warning is group_tables': it counts the species rows the step actually built."""
     if not settings.CELL_GROUPING:
         return
     if settings.BIO_ROW_GENERATION:
         raise ValueError('CELL_GROUPING cannot run with BIO_ROW_GENERATION: row generation has not been run on grouped tables.')
     if settings.ELASTIC_FAMILIES:
         raise ValueError('CELL_GROUPING cannot run with ELASTIC_FAMILIES: relaxed rows have not been run on grouped tables.')
-    if settings.GBF8_TARGET != 'off':
-        print('⚠ WARNING: CELL_GROUPING with GBF8 targets: every species row splits the blobs by its footprint, so little is '
-              'left of the grouping (RES1, 73 species rows: 2.5x fewer nonzeros, no faster than the full model, 2.8 % loss).', flush=True)
     if any(crossover == 0 for _, _, crossover, _, _ in settings.RETRY_PARAMS):
         print('⚠ WARNING: CELL_GROUPING without crossover: a blob is whole only at a vertex, so an interior solution '
               'leaves most cells with fractional shares.', flush=True)

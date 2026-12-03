@@ -119,9 +119,9 @@ optimum. `report_grouping` checks it after every solve: every row and bound of t
 
 - It saves the solve only. The full tables are still built, and data loading, writing and the report run at full size.
 - It needs crossover: a blob is whole only at a vertex.
-- Not with `BIO_ROW_GENERATION` or `ELASTIC_FAMILIES` (raises). With GBF8 targets it warns: every species row splits
-  the blobs by its footprint, so little is left of the grouping (RES1, 73 species rows: 2.5× fewer nonzeros, no faster
-  than the full model, 2.8 % loss).
+- Not with `BIO_ROW_GENERATION` or `ELASTIC_FAMILIES` (raises). With GBF8 rows it warns, naming how many the step
+  built: every species row splits the blobs by its footprint, so many rows leave little of the grouping (measured at
+  RES1 with 73 species rows: 2.5× fewer nonzeros, no faster than the full model, 2.8 % loss); a few rows cut little.
 - The shadow prices of the wide rows are the grouped model's; the per-cell rows' are those of the averaged rows.
 - Measured at RES1 on one step and one scenario (2045 → 2050, 34 GBF4 rows, no GBF8). Solved without the GBF
   footprints in the key: 150,740 blobs, 0.016 % objective loss, 12.3× fewer presolved nonzeros. Counted with them,
