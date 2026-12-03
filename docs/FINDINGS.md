@@ -244,8 +244,8 @@ With the dead-arc fix in the model build from 2046 (the near-fixed fix not appli
 3,500–5,100 iterations (2044–45, 35–54 min on the L40S) to 1,060–1,370 in 2047–48 (11–13 min); whole years from 4.9 h
 (2045) to 1.5–2.6 h. 2046, built on the 2045 state that the old code had made, gained only 11 %.
 
-From 2010, with both fixes and the arcs bounded (Paper 2 run #1 `GHG_off_BIO_off_CUT_50`, started 2026-11-26, L40S;
-`jinzhu_inspect_code/Xinhao_paper2_runs`), cuOpt's iterations do not jump at 2027. The rerun above (#4, GHG high,
+From 2010, with both fixes and the arcs bounded (Paper 2 run #1 `GHG_off_BIO_off_CUT_50`, started 2026-11-26, L40S),
+cuOpt's iterations do not jump at 2027. The rerun above (#4, GHG high,
 built without the fixes to 2045) beside it; in 2028–2030 its GHG row did not bind, so both are one solve at price 0:
 
 | cuOpt iterations a solve | 2011–2020 | 2021–2026 | 2027 | 2028 | 2029 | 2030 |
@@ -391,7 +391,6 @@ noise. **Coarse runs before and after the cap do not compare.**
 - The cap is per (lm, lu): several land uses competing for the same eligible fine cells can together still exceed them.
 - Only agricultural land uses (`x_mrj` describes no other). The non-ag upper bounds and the ag-management options
   (Savanna Burning +61 % against RES1, entry 20261119) are a separate matter.
-- Scripts and results: `jinzhu_inspect_code/Review_Nick_PR/script/test_pr236.py`, `output/pr236/`.
 
 ---
 
@@ -881,8 +880,8 @@ search on one number:
   fails with the run's settings.
 - A first search with a starting price eleven times too high and bisection steps used 8 solves and ended 0.06 % under:
   the starting price and the search rule matter. Last year's shadow price is the natural start.
-- Limits: one row (two GHG rows would be a search on two numbers); one model tested; a test script
-  (`jinzhu_inspect_code/LUTO_cluster_cols/script/gpu_ghg_price.py`), nothing in `luto/`.
+- Limits: one row (two GHG rows would be a search on two numbers); one model tested; a test script outside the repo,
+  nothing in `luto/`.
 
 ### Open at the time of writing (2026-11-23)
 
@@ -895,8 +894,6 @@ search on one number:
   sub-optimal (482 iterations; 573 solved / 699 sub-optimal with the lock-in), 2022 solved in 306 (293 with the
   lock-in). What sets 2021 apart from 2022, where the GHG row binds harder, is still open.
 - Decided and done: both drops retired, and no adoption row at a limit of 100 % or more is built (both above).
-
-Working files: `jinzhu_inspect_code/LUTO_cluster_cols/doc/progress.md` (every job, table and void result).
 
 ---
 
@@ -956,8 +953,7 @@ model then sit outside tolerance): barrier 175 iterations and 1,077.67 work unit
 
 Files (Gadi, `/g/data/jk53/jinzhu/LUTO/Custom_runs/`): `LUTO_cluster_cols/Run_cached_RES1/output/demand_band/`
 (`baseline`, `opttol_1e-6`, `band_1e-3`, `band_1e-3__opttol_1e-6`: `summary.csv`, `grouping_2050.csv` and the solver
-log of each) and `OptTol_RES5_test/` (`opttol_1e-2.log`, `opttol_1e-6.log`). Script:
-`jinzhu_inspect_code/LUTO_cluster_cols/script/test_cached_demand_band.py` (variant `opttol:<t>`).
+log of each) and `OptTol_RES5_test/` (`opttol_1e-2.log`, `opttol_1e-6.log`).
 
 ---
 
@@ -1174,16 +1170,13 @@ on LUTO's models: whether it solves depends on which targets are on. Gurobi's ho
   wide dense rows; untested: the same model without the GHG or the GBF2 rows.
 - Even had it solved, cuOpt's presolve and symbolic factorisation alone took ~11 min, half of Gurobi's whole barrier.
 
-Scripts and logs: `jinzhu_inspect_code/LUTO_cluster_cols/` (`script/merge_hybrid_res1.py`, `log/merge_hybrid_res1*.log`,
-`data/bench_res1/`, `doc/progress.md`).
-
 ### Every cuOpt test so far (cuOpt 26.08, cuDSS 0.7.1; L40S 45 GB local unless marked H200)
 
 Tolerances mapped from LUTO's (primal 1e-6, dual 1e-2, gap 1e-5). PSLP = cuOpt's default presolve (`CUOPT_PRESOLVE` −1 / 2),
 PaPILO = 1, off = 0. ADAT = normal equations (the default), augmented = `CUOPT_AUGMENTED 1`, dualized = `CUOPT_DUALIZE 1`.
 Gurobi times are its CPU barrier (+ crossover) on the same model.
 
-**RES5, one 2010 → 2050 step (2026-09-29/30; `jinzhu_inspect_code/_Back_up/GP_GPU_solve/doc/findings.md`)**
+**RES5, one 2010 → 2050 step (2026-09-29/30)**
 
 | Model | nnz | cuOpt setting | Result | Gurobi |
 |---|---|---|---|---|
@@ -1204,7 +1197,7 @@ Gurobi times are its CPU barrier (+ crossover) on the same model.
 | + GBF8 100 + renewables | 182.4 M | PSLP, ADAT | PSLP 408 s, then the card full (45 GB) in setup for > 20 min; stopped | numerical trouble at 877 s |
 | calibration LPs (2 × 4 rows) | — | PSLP / PaPILO / off | row duals mis-signed with PSLP, lost with PaPILO (rows turned into bounds); right only with presolve off | |
 
-**RES1, 2045 → 2050, cell-clustering prototype (2026-11-04/06; `jinzhu_inspect_code/LUTO_cluster_cols/doc/progress.md`)** —
+**RES1, 2045 → 2050, cell-clustering prototype (2026-11-04/06)** —
 scenario `Run_RES1_T150_ag0_noHIR`: GHG off, GBF2 off, HIR off, SNES / ECNES `SPECIFIED`, water on.
 
 | Model | nnz | cuOpt setting | Result | Gurobi |
@@ -1371,8 +1364,6 @@ The first RES1 run with grouping and the default settings solved 2010 → 2020 w
 - GBF2 at RES1, and the GHG rows, under grouping.
 - Why the grouped RES5 model needs twice the barrier iterations, and whether RES1 shows it (the prototype's RES1 solve took fewer iterations than the full model: 240 against 379).
 
-Scripts, logs and the merge plan: `jinzhu_inspect_code/LUTO_cluster_cols/` (`script/merge_test_one_year.py`, `merge_test_footprint.py`, `merge_blob_count_res1.py`; `doc/merge.md`, `doc/progress.md`).
-
 ---
 
 ## 20261030 — barrier specks bloat the next year's model; store-time cleaning (`SOLUTION_SHARE_FLOOR`) and the non-ag leak fix
@@ -1392,8 +1383,6 @@ Barrier without crossover (`RETRY_PARAMS = [(0, 2, 0, -1, -1)]`) stops at an int
   - RES5: 655,551 such rows. RES1 T300: 16.4 M of 24.2 M non-ag columns in 2025.
   - It now reads `tools.get_base_held`, as the ag reach does, and the non-ag lb is capped by the held base so a sub-floor lock-in cannot invert its bound.
   - RES5, from an uncleaned 2020: 2025 non-ag columns 1,208,832 → 553,281, other blocks identical, 0 impossible rows, all 187,755 cells conserving. The barrier is Optimal in 174 iterations against 132; the objective is +0.0127 %, more than BarConvTol, with only 10 ha leaving the base. The likely cause is a different interior end point, not verified.
-
-The full measurements are in `jinzhu_inspect_code/Explore_CMA_RES1_runs/doc/findings.md` §4c.
 
 ---
 
@@ -1439,7 +1428,7 @@ SNES = ECNES 15 % in two CMAs, everything else off and HIR off. The RES5 experim
 
 ### The RES5 experiment
 
-`jinzhu_inspect_code/Explore_CMA_RES1_runs/scripts/presolve_experiment.py`:
+A test script (outside the repo):
 - builds the model exactly as `simulation.solve_timeseries` does (`get_cols` → `get_row_inputs` → `get_rows` →
   `get_obj` → `build_solver`), one step from 2010;
 - runs `model.presolve()` alone;
@@ -1515,18 +1504,10 @@ The 2025 arms carry 2 more GHG rows in B (3,818,421 rows against A's 3,818,419).
   source or arc, so more node rows can be substituted. Read RES5 for the mechanisms, not the RES1 proportions.
 - **The early years presolve more than the later ones**, as options open up (cause 2).
 
-### Reproduce
+### Sources
 
-```bash
-cd <repo>; PYTHONPATH=$PWD conda run -n luto python \
-  jinzhu_inspect_code/Explore_CMA_RES1_runs/scripts/presolve_experiment.py A 2025   # arms A / B / C, year optional (2020)
-```
-
-Each arm takes about 7.5 min at RES5 locally (data 336 s, presolve 25 s) and writes
-`Explore_CMA_RES1_runs/outputs/presolve_<arm>_<year>.json`. Run the arms one at a time: `load_data` writes a shared
-timestamp file. The RES1 figures are from `Run_RES1_T150_ag0_noHIR`'s `LUTO_RUN__stdout.log` (Gadi, PBS 182598021)
-and the June logs copied into `Explore_CMA_RES1_runs/data/june_res1_logs/`. The project write-up is in
-`Explore_CMA_RES1_runs/doc/findings.md` §4c.
+Each arm takes about 7.5 min at RES5 locally (data 336 s, presolve 25 s). The RES1 figures are from
+`Run_RES1_T150_ag0_noHIR`'s `LUTO_RUN__stdout.log` (Gadi, PBS 182598021) and the June runs' logs.
 
 ---
 
@@ -1652,10 +1633,10 @@ one handle: it names the families whose rows get a shortfall column at `ELASTIC_
 | 1 (the twin) | the rows not worth the penalty: the infeasible AND the expensive set together |
 
 The expensive set is the difference of the two runs. This is how the study's ladders and their `_cost1` twins were read
-(`jinzhu_inspect_code/Make_Carla_runs`), and the combined KEY run with every family on (GBF8 20 % natives, SNES 45 %,
+in the GBF study, and the combined KEY run with every family on (GBF8 20 % natives, SNES 45 %,
 ECNES 50 %, NVIS 70 / 60 %) and its twin were the first runs to do it for all families at once (the old code dropped the
 elastic families' expensive rows and GBF8's impossible ones in ONE run — two rules — and crashed when both mechanisms
-were on: `design_20261009.md` §2).
+were on).
 
 ### What "infeasible" means here, and how to attribute it
 
@@ -1676,8 +1657,8 @@ runs name the family it leans on.
 * Fractions of the target make families comparable by construction (a 1 % miss on winter cereals weighs as a 1 % miss on
   a species). The reported set is the cheapest in those terms, not every conflict.
 * Validated: each family alone, before and after the refactor, the same model to the solver's tolerance (objective within
-  2e-7, the same binding rows, 99.97–100 % of the area on the same land use; GBF8 bit-identical) —
-  `jinzhu_inspect_code/Make_Carla_runs/doc/validation/`. NOT yet exercised by any run: relaxing a non-GBF family (water,
+  2e-7, the same binding rows, 99.97–100 % of the area on the same land use; GBF8 bit-identical).
+  NOT yet exercised by any run: relaxing a non-GBF family (water,
   GHG, demand, renewable) through the refactored code; a multi-step run (the carry of binding rows between years).
 
 ### The settings that drive it
@@ -1888,7 +1869,7 @@ gradients inside a block (water yield, carbon) are the likely large ones; that r
 
 One RES5 step, 2010 → 2050, solved by four engine modes on the same model (local EPYC 9654P, 32 threads; NVIDIA L40S 46 GB
 under WSL2; Gurobi 13.0.3 GPU build, CPLEX 22.2, cuOpt 26.08), with LUTO's tolerances (feasibility 1e-6, optimality 1e-2,
-barrier convergence 1e-5). Study: `jinzhu_inspect_code/GP_GPU_solve/` (`doc/findings.md` has every run).
+barrier convergence 1e-5).
 
 - **cuOpt GPU barrier (no crossover)** solves the models without GBF8 in 215–221 s against Gurobi's 592–768 s, feasible to
   ~1e-6, 0.01–0.03 % below the vertex optimum; through LUTO's own `post_solve` its lumap matched Gurobi's in 99.4 % of cells —
@@ -1964,11 +1945,11 @@ production. Re-test the hybrid when cuOpt fixes its dual postsolve (estimated ~3
 cell's dominant land use before the transition model was built, and a second "accounting" layer (the fold
 block `cols['fold']`, the `X_acct_*` columns, the exact `acct_link_*` rows, the term aliasing in
 `col_builder.get_cols` §8) undid the merge so that every policy row scored the true composition. A census of
-the solved RES5 2020→2050 trajectory (`Array_based_solver/output/sim_mjr`, baseline `5abe9691`) showed the
+the solved RES5 2020→2050 trajectory (`sim_mjr`, baseline `5abe9691`) showed the
 fold touching 12–69 of ~350k nonzero (m, j, r) entries per year (≤ 0.02 %): the exact model was the model
 already being solved, to within ~1,000 arcs of 2.5 M. Decision (owner, 2026-09-08): keep ONLY the exact
 model. One source per nonzero (m, j) entry above the `ROUND_DECIMALS` noise floor, policy coefficients on
-the ag columns directly, no fold block, no linking rows, no aliasing. Study: `jinzhu_inspect_code/Only_exact/`.
+the ag columns directly, no fold block, no linking rows, no aliasing.
 
 | year | nonzero (m, j, r) entries | ≤ 0.01 (folded at θ = 0.01) | ≤ 0.05 | ≤ 0.10 | cells with 2+ land uses |
 |---|---|---|---|---|---|
@@ -2000,9 +1981,9 @@ the accounting layer to score the true composition.
 
 | gate | script | result |
 |---|---|---|
-| E1–E3, step 2010→2020 (the base never folds) | `Array_based_solver/script/va1_build_model.py e3` + `va2 mjr e3` | **bitwise**: 6,014,225 rows × 8,283,785 cols, 40,058,479 coefficients exact, RHS / senses / bounds / objective exact, identical names and order; formulate 96 s → 92 s, peak 19.2 GB both |
-| E4, step 2020→2025 from the baseline's 2020 state (45 entries fold at θ = 0.01) | `Only_exact/script/s1_folded_step_gate.py build mjr / build e3 / compare mjr e3` | outside the 45 folded cells: **bitwise** (4,648,107 rows, 7,440,851 cols, 33,913,373 coefficients, RHS, scale, bounds, objective all identical by name). Only in `mjr`: 90 `X_acct_*` + 90 `acct_link_*`. Only in exact: 45 `srccap_a_*` + 63 `bal_n_*` rows, 689 arcs + 54 `X_non_ag_*` columns, every one at a folded cell. Solve: objective 8,727.464 vs 8,727.512 M AUD (rel gap 5.5e-6), every economy component within 3.7e-5, lumap 99.997 % (5 of 186,648 cells), lmmap 100 %, ag area per land use within 261 ha, 69 cells with any ag dvar diff > 1e-3 |
-| E6, trajectory 2020→2030 vs `sim_mjr` | `Only_exact/script/s2_full_run.py exact` + `s3_compare_runs.py mjr exact` | **PASS** (2020 / 2025 / 2030): objective rel diff 6e-7 / 6.1e-5 / 1.7e-4, every economy component ≤ 2.5e-4, production deviation ≤ 2.3e-5, lumap agreement 99.996 / 99.995 / 99.992 % (7 / 9 / 15 cells), lmmap 100 %; formulate 176 → 153 s and total 1,982 → 1,897 s over the three steps, peak memory 21.5 → 19.9 GB. Model sizes: 2020 identical (4,654,391 × 7,496,463), 2025 +35 rows / +751 cols, 2030 +91 / +1,600 (the former emitters' arcs). The run is 2020→2030 (owner's choice); its water targets differ from `sim_mjr`'s because `data.py` derives the drainage-division relaxation from `settings.SIM_YEARS` (2030 vs 2050 horizon), so the 2020 model has +914 nnz from a different row rescale — a scenario difference, not a code one. The water deviation differs by 4.3 % for the same reason (different targets, both runs feasible). Log: `Only_exact/log/s3_compare_mjr_vs_exact.log`. |
+| E1–E3, step 2010→2020 (the base never folds) | build both models, compare row by row | **bitwise**: 6,014,225 rows × 8,283,785 cols, 40,058,479 coefficients exact, RHS / senses / bounds / objective exact, identical names and order; formulate 96 s → 92 s, peak 19.2 GB both |
+| E4, step 2020→2025 from the baseline's 2020 state (45 entries fold at θ = 0.01) | build both models from the same 2020 state, compare, solve | outside the 45 folded cells: **bitwise** (4,648,107 rows, 7,440,851 cols, 33,913,373 coefficients, RHS, scale, bounds, objective all identical by name). Only in `mjr`: 90 `X_acct_*` + 90 `acct_link_*`. Only in exact: 45 `srccap_a_*` + 63 `bal_n_*` rows, 689 arcs + 54 `X_non_ag_*` columns, every one at a folded cell. Solve: objective 8,727.464 vs 8,727.512 M AUD (rel gap 5.5e-6), every economy component within 3.7e-5, lumap 99.997 % (5 of 186,648 cells), lmmap 100 %, ag area per land use within 261 ha, 69 cells with any ag dvar diff > 1e-3 |
+| E6, trajectory 2020→2030 vs `sim_mjr` | full run 2020→2030, compared with `sim_mjr` | **PASS** (2020 / 2025 / 2030): objective rel diff 6e-7 / 6.1e-5 / 1.7e-4, every economy component ≤ 2.5e-4, production deviation ≤ 2.3e-5, lumap agreement 99.996 / 99.995 / 99.992 % (7 / 9 / 15 cells), lmmap 100 %; formulate 176 → 153 s and total 1,982 → 1,897 s over the three steps, peak memory 21.5 → 19.9 GB. Model sizes: 2020 identical (4,654,391 × 7,496,463), 2025 +35 rows / +751 cols, 2030 +91 / +1,600 (the former emitters' arcs). The run is 2020→2030 (owner's choice); its water targets differ from `sim_mjr`'s because `data.py` derives the drainage-division relaxation from `settings.SIM_YEARS` (2030 vs 2050 horizon), so the 2020 model has +914 nnz from a different row rescale — a scenario difference, not a code one. The water deviation differs by 4.3 % for the same reason (different targets, both runs feasible). |
 
 E1–E3 were gated together: `col_builder` imports the fold functions, so E1 alone does not import, and the
 fold block is empty at the 2010 step anyway (`va1 mjr` was built with 90 fold columns = 0).
@@ -2326,8 +2307,7 @@ survives a year that still fails.
 **θ is not the fix.** Probe P2 re-ran the failing configuration at θ = 0.0 (nothing folds at all): the
 symptom changed from `Infeasible model` to `Numerical trouble encountered` and simplex stalled
 identically. θ = 0.01 *did* rescue a **different** case — a 15 % non-ag cap at 30/50 that was infeasible
-at θ = 1.0 — but it does nothing for an unreachable row. Investigation artefacts:
-`jinzhu_inspect_code/Explore_CMA_nonag_cap/doc/progress.md`.
+at θ = 1.0 — but it does nothing for an unreachable row.
 
 ---
 
@@ -2399,11 +2379,7 @@ the light tier alone is ~100 × 0.8 = ~80 GB on top of the resident `data`.
 - **Not a fix:** an explicit dump+memmap of `data` — joblib already memmap-shares it; changed nothing
   (79 ≈ 83 GB).
 
-### Investigation artefacts
-
-`jinzhu_inspect_code/Fix_write_huge_mem/` — `doc/PLAN.md`+`PROGRESS.md`, AB scripts/results
-(`ab_OLD/NEW/SCALE15.json`), `80_measure_per_worker.py` (USS), `70_locate_peak.py` (peak-phase split),
-`10_audit_inplace_mutations.py` (confirmed no writer mutates `data` in place → memmap-safe).
+An audit confirmed that no writer mutates `data` in place, so memmap sharing is safe.
 
 ---
 
@@ -2464,7 +2440,7 @@ entries are therefore a mix of `Var` (untouched), `LinExpr` (sliver re-expressio
 (fully folded). Land uses with near-zero coefficients concentrate the leak (their raw coeff is
 smallest, so the product dives furthest below the floor).
 
-### Diagnosis (NECMA build; `jinzhu_inspect_code/Explore_NECMA_species_targets`)
+### Diagnosis (NECMA build)
 
 A tiered-target run failed the barrier with `Matrix range [1e-08, 2e+03]` (ratio ~2e11).
 Instrumentation (`script_9/10/11`, jobs on Gadi): the 40 smallest coefficients were all
@@ -2486,8 +2462,7 @@ vector (`var.Obj`) since the same leak reaches `_qsum(ag_obj × X_acct)` (`solve
 negligible terms just to floor them out). Correctness-safe: dropping `|coeff| < 1e-4` is the same
 negligibility contract `_qsum` already enforces (a ~1e-5 ML/cell water term against a ~1e7 ML
 regional limit is nil). The matrix floor is the actual barrier fix; the objective floor is defensive
-(objective range is a secondary concern, not the diagnosed failure). Sketch + verification plan:
-`jinzhu_inspect_code/Explore_NECMA_species_targets/doc/patch_water_coeff_floor.md`.
+(objective range is a secondary concern, not the diagnosed failure).
 
 Cheaper *complement* (not a guarantee): prune slivers with `slivers/dominant_frac < ε` in
 `_setup_ag_accounting_vars` (skip **both** transfer lines to conserve mass) — kills the extreme tail
@@ -2566,9 +2541,9 @@ was the first cut, replaced by the transfer for readability. Validated `== blend
 
 `X_ag = folded_base + Σin − Σout`, and folding preserves cell totals — so **ag/non-ag AREA is
 fold-invariant** (the coarse metric can't see the bug). The distortion is in the *per-LU scoring*: in a
-GBF2 mask cell, a high-`c` natural remnant folded into low-`c` grazing is scored at grazing's `c`. The doc
-`jinzhu_inspect_code/Correc_folding/correct_dvar_folding.md` decomposes the 2010 mask fold to −0.89 Mha
-GBF2, predicting the solver backfills EP and over-states the 2050 GHG sink (~16%) and profit (~4%).
+GBF2 mask cell, a high-`c` natural remnant folded into low-`c` grazing is scored at grazing's `c`. The
+decomposition of the 2010 mask fold puts it at −0.89 Mha
+GBF2, and predicts that the solver backfills EP and over-states the 2050 GHG sink (~16%) and profit (~4%).
 
 ### Implementation
 
@@ -2679,9 +2654,7 @@ and ties `D` to `X` via source cap (`Σ out ≤ base`) + node balance (`X = base
 Write.py then reports every transition quantity as `Σ leaf·D` — the exact quantity the solver priced.
 
 Validated end-to-end: solver builds identical & solves OPTIMAL; all rebuilt writes reconcile with the
-solver at ~1e-7; `write_data` runs the full task list (104 files). See the working folders
-`jinzhu_inspect_code/Build_exact_trans_solver/` (solver) and `.../Fix_flow_trans_write/` (write) for
-the per-step progress logs.
+solver at ~1e-7; `write_data` runs the full task list (104 files).
 
 ### Solver / input_data consolidation
 
@@ -2845,11 +2818,7 @@ each; one `Optimize a model with …` + one `Solved in … seconds` per simulate
 
 Per-step solve runs ~2–4 min old vs ~8–14 min new; the wall-clock ratio (3.4×) exceeds the
 matrix-size ratio because barrier iteration counts grow on the larger problem. Consistent with the
-single-step 2010→2020 figure above (that step is the heaviest reallocation, ~4.9×). Comparison
-scripts + rendered table/plots in `jinzhu_inspect_code/Fix_flow_trans_write/plots/`
-(`perf_size_time_table.png`, `make_perf_table.py`, plus stacked old-vs-new area/economics/water/GHG/
-transition plots and the split-cell start→end heatmap). Plain-language write-up:
-`jinzhu_inspect_code/Fix_flow_trans_write/POST.md`.
+single-step 2010→2020 figure above (that step is the heaviest reallocation, ~4.9×).
 
 ### Dead-code cleanup
 
