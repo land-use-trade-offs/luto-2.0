@@ -130,15 +130,21 @@ def get_blobs(tables: Tables, area_r: np.ndarray, region2cell: xr.Dataset, type_
 
 
 def column_key(cols: xr.Dataset, type_id: np.ndarray, cell: np.ndarray, n_cells: int) -> np.ndarray:
-    """Every cell's key from its columns: the column types it holds, each with its base to ROUND_DECIMALS, Riparian
-    Plantings' upper bound in its bin (``riparian_ub_bins``) and the upper bound of HIR - Beef and HIR - Sheep as it is
-    — summed over the cell's columns, so the order of the columns does not matter.
+    """Every cell's key from its columns: the column types it holds, each with its base and its lb to ROUND_DECIMALS,
+    Riparian Plantings' upper bound in its bin (``riparian_ub_bins``) and the upper bound of HIR - Beef and HIR - Sheep
+    as it is — summed over the cell's columns, so the order of the columns does not matter.
+
+    The lb is in the key because a blob takes its LARGEST lb: an option that cannot be undone (an irreversible ag
+    management, a non-ag land use) holds each cell at what it adopted, and a blob mixing cells that adopted different
+    amounts would lift every cell to the most any of them holds — forced adoption, or a row made impossible (Brett's
+    RES1 2022: two wind ceilings). Cost on Xinhao's RES1 2041: 911,506 columns with lb > 0, blobs 195,441 → 196,353.
 
     The HIR bounds do not follow from the cell's base: a cell inside a registered project (settings.HIR_EXISTING_PROJECTS)
     or without a regrowth rate (settings.HIR_REGROWTH_FROM_CREDIT_REGISTER) is capped while a cell with the same base is
     not. A blob takes its smallest upper bound, so a capped cell would cap its whole blob (RES5, existing projects on:
     2.8 Mha of beef and 2.5 Mha of sheep natural land closed to HIR beside the 1.6 Mha the projects hold)."""
     col_hash = mix(mix(type_id.astype(np.uint64)) ^ int_hash(np.round(cols['base'].values.astype(np.float64) * 10 ** settings.ROUND_DECIMALS)))
+    col_hash = mix(col_hash ^ int_hash(np.round(cols['lb'].values.astype(np.float64) * 10 ** settings.ROUND_DECIMALS)))
     riparian, bin_of_cap = riparian_ub_bins(cols)
     if bin_of_cap is not None:
         col_hash[riparian] = mix(col_hash[riparian] ^ int_hash(bin_of_cap))

@@ -100,6 +100,7 @@ row_matrix_grouped = row_map @ row_matrix @ col_map      obj_grouped = col_map.T
 | part | what it holds | why |
 |---|---|---|
 | key | the column types a cell holds (`block` and every field but `cell`, `local_r`), each with its `base` | required: cells that start differently or have different options cannot take equal shares |
+| key | every column's `lb` | required: a blob takes its largest lb, so cells held at different amounts of an option they cannot undo would all be lifted to the most any of them holds (2026-12-04) |
 | key | the cell's region in every layer of `col_support.region2cell` | for quality only: mixing regions stays exact |
 | key | Riparian Plantings' ub, in `CELL_GROUPING_RIPARIAN_BINS` natural-break bins | the one bound that does not follow from the base |
 | key | the set of GBF rows the cell has a coefficient in (their footprints) | a GBF target counts only the cells inside its mask or range: a blob that mixes inside and outside must convert both to serve it (RES5, 2010 → 2020, GBF2: 9.3 % objective loss without the footprint, 0.02 % with it, for 2 % more blobs) |
