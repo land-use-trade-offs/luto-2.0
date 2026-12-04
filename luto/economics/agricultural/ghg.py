@@ -344,17 +344,29 @@ def get_ghg_matrices(data:Data, yr_idx, aggregate=True):
     """
     
     if aggregate == True:  
-        return np.stack(
+        g_mrj = np.stack(
             tuple(
                 get_ghg_matrix(data, lm, yr_idx, aggregate)
                 for lm in data.LANDMANS
             )
         )
+        # Feedlot module (settings.FEEDLOT_MODE) multiplies 'Beef - modified land' by a year-specific
+        # GHG ratio. The by-source branch below applies the same ratio.
+        if settings.FEEDLOT_MODE and data.FEEDLOT_GHG_RATIO:
+            yr_cal = data.YR_CAL_BASE + yr_idx
+            beef_mod_j = data.AGRICULTURAL_LANDUSES.index('Beef - modified land')
+            g_mrj[:, :, beef_mod_j] *= data.FEEDLOT_GHG_RATIO.get(yr_cal, 1.0)
+        return g_mrj
     elif aggregate == False:
         ghg_df = pd.concat([get_ghg_matrix(data, lu, yr_idx, aggregate) for lu in data.LANDMANS], axis=1).replace('CO2E_KG_HA','TCO2E')
         column_rename = [(i[0].replace('CO2E_KG_HA','TCO2E'),i[1],i[2]) for i in ghg_df.columns]
         column_rename = [(i[0].replace('CO2E_KG_HEAD','TCO2E'),i[1],i[2]) for i in column_rename]
         ghg_df.columns = pd.MultiIndex.from_tuples(column_rename)
+        # The same feedlot ratio on every source of 'Beef - modified land', so this output adds up to the matrix above.
+        if settings.FEEDLOT_MODE and data.FEEDLOT_GHG_RATIO:
+            yr_cal = data.YR_CAL_BASE + yr_idx
+            beef_mod = ghg_df.columns.get_level_values(2) == 'Beef - modified land'
+            ghg_df.loc[:, beef_mod] = ghg_df.loc[:, beef_mod] * data.FEEDLOT_GHG_RATIO.get(yr_cal, 1.0)
         return ghg_df
 
 

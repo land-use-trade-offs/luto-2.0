@@ -78,6 +78,25 @@ DEMAND_REANCHOR_TO_BASE_YEAR = False
 # Productivity trend; 
 PRODUCTIVITY_TREND = 'BAU'           # 'BAU', 'LOW', 'MEDIUM', 'HIGH', 'VERY_HIGH'
 
+# Feedlot module. When True, LUTO reads INPUT_DIR/feedlot_coefficients.csv, one long table with the columns LEVEL,
+# YEAR (2010 to 2050), TYPE, ITEM and VALUE, and keeps the rows of FEEDLOT_LEVEL.
+#   - TYPE cost, revenue, water and ghg are ratios on Beef - modified land (dry and irrigated). Each ratio is the
+#     production-weighted mean over grass-finished cattle and short-, mid- and long-fed feedlot cattle divided by the
+#     grass-finished value, so it changes over time with the feedlot share only. The GHG ratio enters both the GHG
+#     matrix used by the solver (get_ghg_matrices with aggregate=True) and the by-source agricultural GHG output
+#     (aggregate=False), so the reported emissions add up to the solver's.
+#   - TYPE feed gives, for each crop commodity (ITEM), the extra feed in tonnes per tonne of beef demand (beef meat plus
+#     beef lexp). It is the beef feed conversion ratio with feedlot finishing minus the one the demand model uses
+#     (FEED_EFFICIENCY 'BAU'), and extra feed x beef demand is added to the FEED and PRODUCTION of demand_projections.nc.
+# A year outside 2010 to 2050 gets a ratio of 1 and no extra feed. The method follows the Ag2050 scenario study of
+# Australian agriculture (feedlot share, feeding stages and rations, cost, revenue, water and GHG of each stage).
+FEEDLOT_MODE = False
+
+# Feedlot share of beef cattle, projected by a damped-trend exponential smoothing (ETS) model of 2005 to 2024 (2.83% in
+# 2010). 'Low' is the lower bound of the 95% prediction interval (1.04% in 2050), 'Medium' the point forecast (5.97%),
+# 'High' the upper bound of the 80% interval (9.19%) and 'Very_High' the upper bound of the 95% interval (10.89%).
+FEEDLOT_LEVEL = 'Medium'            # 'Low', 'Medium', 'High', 'Very_High'
+
 
 # Add CO2 fertilisation effects on agricultural production from GAEZ v4
 CO2_FERT = 'off'   # 'on' or 'off'

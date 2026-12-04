@@ -180,6 +180,10 @@ def get_cost_lvstk(data:Data, lu, lm, yr_idx):
 
     costs = np.stack([costs_a, costs_flc, costs_foc, costs_fdc, costs_w, costs_q]).T
 
+    # Feedlot module (settings.FEEDLOT_MODE) applies a year-specific cost ratio to 'Beef - modified land'.
+    if settings.FEEDLOT_MODE and lu == 'Beef - modified land' and data.FEEDLOT_COST_RATIO:
+        costs = costs * data.FEEDLOT_COST_RATIO.get(yr_cal, 1.0)
+
     # Return costs 
     return pd.DataFrame(
         costs,

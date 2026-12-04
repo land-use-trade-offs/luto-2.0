@@ -493,6 +493,34 @@ class Data:
         self.BECCS_REV_MULTS = pd.read_excel(cost_mult_excel, "BECCS revenue multiplier", index_col="Year")["BECCS_revenue_multiplier"].to_dict()
         self.FENCE_COST_MULTS = pd.read_excel(cost_mult_excel, "Fencing cost multiplier", index_col="Year")["Fencing_cost_multiplier"].to_dict()
 
+        # Feedlot module (settings.FEEDLOT_MODE). The rows of settings.FEEDLOT_LEVEL in feedlot_coefficients.csv give the
+        # ratios on 'Beef - modified land' as dicts of year to ratio, and the extra feed per tonne of beef demand as a
+        # table of crop commodity x year (added to the demand below).
+        if settings.FEEDLOT_MODE:
+            if settings.FEEDLOT_LEVEL not in ('Low', 'Medium', 'High', 'Very_High'):
+                raise ValueError(f"FEEDLOT_LEVEL must be 'Low', 'Medium', 'High' or 'Very_High', not {settings.FEEDLOT_LEVEL!r}")
+            if settings.FEED_EFFICIENCY != 'BAU':
+                raise ValueError("The feedlot feed coefficients are relative to the FEED_EFFICIENCY 'BAU' beef ration, so FEEDLOT_MODE needs FEED_EFFICIENCY = 'BAU'")
+            coef = pd.read_csv(Path(settings.INPUT_DIR) / 'feedlot_coefficients.csv')
+            coef = coef[coef['LEVEL'] == settings.FEEDLOT_LEVEL]
+
+            def _feedlot_ratio(kind):
+                return coef[coef['TYPE'] == kind].set_index('YEAR')['VALUE'].to_dict()
+
+            print(f"├── Loading feedlot coefficients ({settings.FEEDLOT_LEVEL})", flush=True)
+            self.FEEDLOT_COST_RATIO    = _feedlot_ratio('cost')
+            self.FEEDLOT_REVENUE_RATIO = _feedlot_ratio('revenue')
+            self.FEEDLOT_WATER_RATIO   = _feedlot_ratio('water')
+            self.FEEDLOT_GHG_RATIO     = _feedlot_ratio('ghg')
+            self.FEEDLOT_FEED_PER_T_BEEF = coef[coef['TYPE'] == 'feed'].pivot(index='ITEM', columns='YEAR', values='VALUE')
+        else:
+            # Empty dicts make the `data.FEEDLOT_*_RATIO` guards False, so no ratio is applied.
+            self.FEEDLOT_COST_RATIO    = {}
+            self.FEEDLOT_REVENUE_RATIO = {}
+            self.FEEDLOT_WATER_RATIO   = {}
+            self.FEEDLOT_GHG_RATIO     = {}
+            self.FEEDLOT_FEED_PER_T_BEEF = None
+
 
 
         ###############################################################
@@ -1479,6 +1507,27 @@ class Data:
             self.DEMAND_DATA * settings.EGGS_AVG_WEIGHT / 1000 / 1000, 
             self.DEMAND_DATA
         )
+
+        # Feedlot module: feedlot finishing changes the beef ration, so each crop commodity's feed and production rise by
+        # extra feed per tonne of beef x beef demand (beef meat plus beef lexp), the way the demand model computes feed.
+        if settings.FEEDLOT_MODE:
+            missing = set(self.FEEDLOT_FEED_PER_T_BEEF.index) - set(self.DEMAND_DATA['Commodity'].values)
+            if missing:
+                raise ValueError(f"feedlot_coefficients.csv has feed rows for commodities not in demand_projections.nc: {sorted(missing)}")
+            feed_per_t_beef = (
+                xr.DataArray(self.FEEDLOT_FEED_PER_T_BEEF.to_numpy(), dims=['Commodity', 'year'],
+                             coords={'Commodity': self.FEEDLOT_FEED_PER_T_BEEF.index.values,
+                                     'year': self.FEEDLOT_FEED_PER_T_BEEF.columns.values.astype(int)})
+                .reindex(Commodity=self.DEMAND_DATA['Commodity'].values, year=self.DEMAND_DATA['year'].values, fill_value=0.0)
+            )
+            beef_demand = self.DEMAND_DATA['PRODUCTION'].sel(Commodity=['beef meat', 'beef lexp']).sum('Commodity')
+            extra_feed = feed_per_t_beef * beef_demand
+            self.DEMAND_DATA['FEED'] = self.DEMAND_DATA['FEED'] + extra_feed
+            self.DEMAND_DATA['PRODUCTION'] = self.DEMAND_DATA['PRODUCTION'] + extra_feed
+            yr_last = int(self.FEEDLOT_FEED_PER_T_BEEF.columns.max())
+            print(f"│   ├── Feedlot feed added to crop demand ({settings.FEEDLOT_LEVEL}, tonnes in {yr_last}):", flush=True)
+            for commodity in self.FEEDLOT_FEED_PER_T_BEEF.index:
+                print(f"│   │   {commodity:<24}{extra_feed.sel(Commodity=commodity, year=yr_last).item():14,.0f}", flush=True)
 
         # The off-land commodities' production, and the on-land commodities' (the demand the solver meets)
         commodities = self.DEMAND_DATA['Commodity'].values

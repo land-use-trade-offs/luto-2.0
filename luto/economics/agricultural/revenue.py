@@ -183,6 +183,10 @@ def get_rev_lvstk( data:Data   # Data object.
     # Revenue so far in AUD/ha. Now convert to AUD/cell including resfactor.
     rev_seperate = rev_seperate * data.REAL_AREA.values.reshape(-1, 1) # Convert to AUD/cell
 
+    # Feedlot module (settings.FEEDLOT_MODE) applies a year-specific revenue ratio to 'Beef - modified land'.
+    if settings.FEEDLOT_MODE and lu == 'Beef - modified land' and data.FEEDLOT_REVENUE_RATIO:
+        rev_seperate = rev_seperate * data.FEEDLOT_REVENUE_RATIO.get(yr_cal, 1.0)
+
     # Return revenue as numpy array.
     return rev_seperate
 
