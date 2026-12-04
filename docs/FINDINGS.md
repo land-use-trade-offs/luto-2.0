@@ -5,6 +5,415 @@ Entries are in **descending date order** (newest first).
 
 ---
 
+## 20261204 — RES1 2040's barrier fails on the GHG row's transition (arc) entries: clipping them solves the year; splitting blobs brings every row's range under 1e6 and does not; the arcs are the lead
+
+### TL;DR
+
+- **Every model tested here, and on 2026-12-03, was built on a base year solved WITHOUT crossover** (section 8). A
+  barrier point without crossover leaves every share that should be 0 at ~1e-7–1e-6; those just above the 1e-6 noise
+  floor become sources the next year, each with a full fan of arcs. In 2040: 10.3 M of the 14.5 M arcs (71 % — the
+  "twins" below) leave such slivers. The results below hold for those models; how hard the same years are on a
+  crossover base is not known yet.
+- **By elimination in the GHG row** (`GHG_high_BIO_off_CUT_50_SSP126` 2040, the run's failing rung): without the ag
+  entries or without the non-ag entries the barrier still ends in `Numerical trouble` (372 / 353 iterations); without
+  the ag-management entries or without the transition (arc) entries it solves — but both of those loosen the GHG limit
+  (4.9 Mt and 209 Mt over the cap at their solutions), so they do not say which entries are the trouble.
+- **Clipping the 5,380 arc entries above 25 (of 741,352) to 25**, nothing else changed: **optimal** in 719 iterations,
+  4.1 h, objective 5,763.06 — the full model's optimum as far as the stalled runs showed it — and at that point the
+  unclipped GHG row is over its cap by at most ~6 kt. The tail is slow (one reset, then the primal infeasibility halves
+  every ~50 iterations).
+- **The huge entries are huge blobs**: the arcs above 25 sit in blobs of 40,848 ha (median; up to 2.9e5 ha) against
+  109 ha for an arc's blob in general, and carry one-off clearing totals of 500–6,657 tCO2e/ha. Under cell grouping a
+  blob's coefficient is its cells' sum, so the blob's area multiplies the entry.
+- **The small entries are not the trouble**: every drop of small coefficients so far changed nothing (20261123,
+  20261203), and in this row they are not negligible — the 4.69 M GHG entries under 1e-4 (46 % of the row) sum to
+  −0.65 Mt at the base state (1.77 Mt in absolute value).
+- **Splitting the large blobs does not cure it** (section 4–6), though it is exact and does what it was meant to:
+  - cut by row range in the unsplit model's units (1e6): Gurobi's primal infeasibility flat at ~1e2 from iteration 85
+    to 284 (stopped); cuOpt `NumericalError` at iteration 0 (also at 1e5);
+  - with the wide rows' entries under 1e-4 dropped after grouping, and the cut set in the solver's own units (every
+    grouped entry ≤ 0.01 × |rhs|, so every row's max after the rescale is ≤ 100 and its range ≤ 1e6): 96 of 97 wide
+    rows within 1e6, the model ×1.9, and Gurobi **reset at iteration 92** as the unsplit model does.
+- **Dropping the wide rows' entries under 1e-4 after grouping costs little once the blobs are split** (section 5):
+  of each row's Σ|a| it removes at most 1.7e-4 unsplit, 3e-5 at a range-1e6 cut, 4e-7 at 1e4; but GHG is a net row,
+  and unsplit its dropped part is 1.77 Mt (1.2 % of the cap) at the base state.
+- **The arcs are the lead** (section 7): 58 % of the columns, 71 % of them with a twin (same blob, target, AUD/ha and
+  t/ha), and **98.4 % of the GHG row's Σ|a| on 855 k ag → ag clearing arcs** (median 463 tCO2e/ha one-off, against
+  0.17 t/ha a year on an ag node). The row's range is that per-hectare gap (~3 orders) times the blob area (~4 orders);
+  splitting reaches only the second.
+
+### The year and the setting
+
+- Tables built as the run builds them (its code, settings, its solved state of 2039), grouped: 11,181,522 rows,
+  24,660,733 columns, 96,923,583 nonzeros, 318,591 blobs from 4,218,733 cells. The run's own solves of the year ended
+  in `Numerical trouble` at NumericFocus 0 and 2; it was not solved again here unchanged.
+- Every Gurobi solve: NumericFocus 0, Method 2 (barrier), Crossover 0, Presolve −1, BarHomogeneous 1, ScaleFlag 2,
+  BarConvTol 1e-5, BarIterLimit 3000; 20 threads, one machine (AMD EPYC 9654P).
+- The GHG row (one `<` row, scale 237,367 tCO2e per unit) by block, in the solver's units:
+
+| block | entries | negative | median \|a\| | p99 \|a\| | max \|a\| |
+|---|---|---|---|---|---|
+| ag | 2,261,572 | 0 | 1.7e-4 | 9.8e-3 | 4.95 |
+| ag → ag arcs | 741,352 | 4,543 | 0.35 | 17.8 | **1,617** |
+| ag management | 5,672,597 | 5,672,440 | 6.5e-5 | 4.2e-3 | 5.53 |
+| non-ag | 1,540,675 | 1,525,652 | 2.7e-3 | 0.081 | 21.8 |
+
+  (no ag → non-ag or non-ag → ag entries.) Arc entries above 10: 12,984; above 25: 5,380; above 100: 1,016; above
+  500: 50.
+
+### 1. The GHG row by parts
+
+Each part's entries removed from the row and the row's rhs moved by the part's contribution at the base state (the
+2039 land use on the grouped columns; arcs 0 there), so that the limit on the rest is as tight as before:
+
+| removed | its contribution at the base state, taken off the rhs | status | iterations / time | objective (max profit) | the full row at the solution |
+|---|---|---|---|---|---|
+| ag | +52.7 Mt | `Numerical trouble` | 372 / 4,473 s | — | — |
+| non-ag | −135.6 Mt | `Numerical trouble` | 353 / 5,292 s | — | — |
+| ag management | −42.2 Mt | optimal | 361 / 5,565 s | 6,844.57 | over its cap by 4.87 Mt |
+| arcs | 0 | optimal | 175 / 2,693 s | 7,145.74 | over its cap by 209 Mt |
+
+Removing ag management or the arcs frees what the row no longer sees (management that sequesters, transitions that
+emit), and both optima sit ~19–24 % above the full model's: the year becomes easier and different at once.
+
+### 2. The arcs' entries clipped at 25
+
+| | |
+|---|---|
+| change | 5,380 arc entries with \|a\| > 25 set to ±25; rhs, every other entry and the nonzero count unchanged |
+| status | 2, optimal |
+| barrier | 719 iterations, 14,626 s, 12,465 work units; one reset (~iteration 133) |
+| objective | 5,763.06 (the 2040 run that zeroed small objective coefficients stalled with primal / dual objectives at 5,72x / 5,76x) |
+| at the solution, in the UNCLIPPED model | worst row `ag_mgt_adoption` +0.025 (scaled), so the GHG row is over its cap by at most 0.025 × 237,367 ≈ 6 kt; bounds within 3.8e-4 |
+
+- The run's failing point (iterations 350–370) passes without a breakdown; from ~500 on the primal infeasibility
+  halves every ~50 iterations while the dual infeasibility rises from 1e-5 to 1e-4–1e-3 — the "close, then spreading"
+  tail of the failing runs, slowed instead of broken.
+- Clipping changes those 5,380 transitions' emissions; it is a diagnosis, not a fix.
+
+### 3. Why the large entries and not the small ones
+
+- Barrier solves the normal equations A·D·Aᵀ at every step; the GHG row enters them squared. Entries from 1e-11 to
+  1.6e3 in one row span ~28 orders once squared, beyond double precision's 16: near the optimum, where D spreads too,
+  the small entries' share of the row's pivot is rounded away and the step direction is wrong. An entry that small
+  acts like a zero whether it is kept or not — which is why dropping small coefficients never helped — whereas a
+  handful of huge entries set the scale for the whole row.
+- The huge entries come from grouping: a blob's coefficient is the sum of its cells', and the clearing emissions per
+  hectare are one-off totals (500–6,657 tCO2e/ha; they read natural land's soil carbon, a change in the data, as a
+  stock: section 7), so a blob of 1e4–3e5 ha turns them into entries of 25–1,617.
+- The same holds for the clipped model's range only in part: its smallest entries are still 1e-11 and it solved, so
+  the plain max / min ratio is not the measure; how far the largest entries stand above the bulk of the row is.
+
+### 4. Splitting the large blobs by row range
+
+The method, exact (the model's meaning unchanged; a finer grouping is closer to the full model):
+
+1. In the grouped tables, every wide row's range = max / min over its entries with |a| ≥ 1e-4 (in the solver's
+   units; the small entries stay in the model, they only do not count in the range).
+2. A row over the limit R gets a cap of R × its smallest counted entry.
+3. A cell's load = its largest share of a cap over the (row, column type) pairs it has an entry in. Every blob over a
+   cap is cut — its cells largest load first, a new piece when the next would pass 1 — so every (row, type) of every
+   piece is within its cap, for all rows in one pass (a sum of maxima is at least the maximum of the sums). A cell over
+   a cap on its own stays alone.
+4. The pieces are new blobs. No second SVD is needed: a cell's SVD bin depends on the cell alone, so grouping again
+   with the cut in the key gives exactly blob × piece.
+
+On 2040 (27 of the 97 wide rows over 1e6 before: 16 demand, 10 water, GHG; the widest demand row,
+`other non-cereal crops`, 5,566 / 1.4e7):
+
+| limit | blobs cut (cells in them) | blobs | rows | columns | nonzeros | largest range after | cut / regroup |
+|---|---|---|---|---|---|---|---|
+| none | — | 318,588 | 11,181,435 | 24,660,521 | 96,922,828 | 1.6e7 | — |
+| 1e6 | 392 (1.93 M) | 319,365 | 11,198,534 | 24,682,942 | 97,030,168 | 1.0e6 | 122 s / 238 s |
+| 1e5 | 5,981 (3.24 M) | 336,862 | 11,634,536 | 25,262,913 | 99,784,911 | 6.1e5 (1,838 single cells in water rows over the cap) | 150 s / 166 s |
+
+The model's size over limits, from one saved set of blobs (the GHG row's range and largest entry after the cut, in
+the solver's units):
+
+| limit | blobs cut (cells in them) | blobs | rows | columns | nonzeros | GHG range / max |
+|---|---|---|---|---|---|---|
+| none | — | 318,591 | 11,181,522 | 24,660,733 | 96.9 M | 1.6e7 / 1,617 |
+| 1e6 | 392 (1.93 M) | 319,368 | 11,198,621 | 24,683,154 | 97.0 M | 1.0e6 / 402 |
+| 3e5 | 1,590 (2.77 M) | 323,054 | 11,287,252 | 24,800,328 | 97.6 M | 3.0e5 / 220 |
+| 1e5 | 5,981 (3.24 M) | 336,863 | 11,634,550 | 25,263,028 | 99.8 M | 1.0e5 / 127 |
+| 3e4 | 18,682 (3.57 M) | 396,532 | 13,206,094 | 27,372,551 | 109.8 M | 3.0e4 / 70 |
+| 1e4 | 48,247 (3.78 M) | 602,335 | 18,905,138 | 35,118,928 | 146.3 M | 2.6e4 / 65 |
+| 3e3 | 148,362 (4.00 M) | 1,347,883 | 39,078,232 | 63,291,830 | 276.8 M | 2.6e4 / 65 |
+| 1e3 | 261,736 (4.15 M) | 2,270,247 | 57,063,701 | 88,258,806 | 390.6 M | 2.6e4 / 65 |
+
+- The GHG row's range stops at 2.6e4: below 1e4 the cells over the cap are single cells, which no cut splits. Every
+  limit leaves some row near 6e5 (single cells in demand, water and adoption rows). 3e4 is the cheapest limit near the
+  floor (+18 % rows).
+- The solves (dropped entries: section 5):
+
+| model | solver | result |
+|---|---|---|
+| 1e6, nothing dropped | Gurobi | resets around iterations 140–150, no faster than unsplit; stopped |
+| 1e6 / 1e5 / unsplit | cuOpt (PSLP) | `NumericalError` at iteration 0 ("Search direction computation failed"), each after ~25 min of presolve and factorisation |
+| 1e6, entries < 1e-4 dropped | Gurobi | 284 iterations in 4,286 s, primal infeasibility flat at ~1e2 from iteration 85 (one reset near 150); stopped |
+| 1e6, entries < 1e-4 dropped | cuOpt (PSLP) | `NumericalError` at iteration 0 after 1,499 s |
+| 3e4, dropped | Gurobi | stopped at iteration 31 for the next test (no result) |
+| 1e4, dropped | cuOpt (PSLP) | 87 min in PSLP presolve, never reached the barrier; stopped |
+
+- After the drop, the 1e6 model still had 17 of 97 wide rows over 1e6 (GHG 4.0e6): the cut was set in the unsplit
+  model's units, and the rescale after it moves where 1e-4 falls (a smaller row max scales the whole row up, so entries
+  that would have been dropped are kept). Section 6 sets the cut in the solver's own units.
+- PSLP (cuOpt's default presolve, chosen in 2026-09 because it removes as much as Gurobi's presolve, 20261126) is
+  single-threaded: minutes on the 2026-09 models, 25 min to over 87 min on these 11–21 M-row ones.
+- Side finding: the grouping is not reproducible run to run. Two builds of the same year from the same state gave
+  318,591 and 318,588 blobs (3 blobs, 87 rows, 212 columns apart) — most likely the randomised SVD's scores, computed
+  with multithreaded BLAS, put a few cells on either side of a bin edge. A barrier as path-sensitive as these years'
+  can tell the two apart.
+
+### 5. What dropping the wide rows' entries under 1e-4 costs, after grouping
+
+The drop is done where the solver sees the model: on the grouped tables after the rescale. A grouped entry is already
+its blob's sum over its cells, so Σ|dropped| / Σ|all| of a row (raw units) is the share of the row's parameter space
+that goes. ag_mgt_adoption has no entry under 1e-4 in any model; the per-cell rows are never dropped.
+
+| share of the row's Σ\|a\| dropped | unsplit | range cut 1e6 | range cut 1e4 |
+|---|---|---|---|
+| GHG | 1.7e-4 (4.69 M entries, 46 % of the row) | 2.9e-5 (1.84 M) | 4.2e-7 (262 k) |
+| demand, worst row | 1.7e-4 (sheep live exports) | 3.1e-5 | 1.9e-8 |
+| water, worst region (Murray-Darling) | 5.0e-5 | 1.5e-5 | 1.1e-7 |
+| water, all regions | 2.1e-5 (25,680 of 1.22e9 ML) | 6.9e-6 (8,369 ML) | 4.2e-8 (51 ML) |
+
+At the base state (the 2039 land use), against each row's limit: water ≤ 1.3e-4 (Murray-Darling 1,310 ML, with 3e6 ML
+of slack), demand ≤ 8.9e-5; GHG **1.2 %** unsplit (1.77 Mt in absolute value, −0.65 Mt net), 0.29 % at 1e6, 3e-5 at 1e4
+(4.3 kt). A net row (large terms of both signs) turns a tiny parameter loss into a visible share of its limit, which is
+what the retired group drop of 20261123 showed; the other rows' losses are negligible at every cut. The finer the cut,
+the smaller the loss: a smaller row max scales the row up, so fewer entries fall under 1e-4.
+
+### 6. The cut in the solver's own units
+
+`condition_grouped` rescales a wide row by s = √(max_raw · |rhs_raw|) / 1e3, so the row's largest entry after it is
+1e3 · √(max_raw / |rhs_raw|). With entries under 1e-4 dropped, range ≤ 1e6 ⟺ max after the rescale ≤ 100 ⟺ every
+grouped entry ≤ (1e6 · 1e-4 / 1e3)² · |rhs| = **0.01 × |rhs|**. A cap set by the rhs alone: one cut, no iteration, done
+on the grouped entries (blob × column type × row). A row with rhs = 0 has its max fixed at 1e3 (here the 59 adoption
+rows, all within 1e6 anyway); a cell over the cap on its own cannot be split.
+
+| cut | rows cut | blobs cut (cells) | blobs | rows | columns | nonzeros | after the drop |
+|---|---|---|---|---|---|---|---|
+| every wide row | 38 (demand 27, water 10, GHG) | 35,124 (3.45 M) | 626,554 | 21,464,569 | 39,027,762 | 163.2 M | 1 row over 1e6 (a water row, 1.43e6, a single cell); GHG max 100, range 1e6 |
+| GHG only | 1 | 3,540 (2.74 M) | 337,437 | 11,582,625 | 25,171,006 | 99.5 M | GHG max 100, range 1e6; 17 other rows over (to 5.0e6) |
+
+- The drop's cost at the every-row cut: GHG 8.2e-7 of its Σ|a| (8.6 kt at the base state, 5.9e-5 of the cap); worst
+  row 1.4e-5 (beef live exports).
+- Demand and water double the model: their rhs is small against single blobs' entries, so 0.01 × |rhs| is a low cap.
+- Gurobi on the every-row cut (matrix [1e-4, 1e3]; the 1e3 is the adoption rows, a different row from the 1e-4, so the
+  per-row range is what matters): 25 s an iteration (15 unsplit), primal infeasibility 6.3e3 → 2.6e3 over iterations
+  60–91, then **reset at iteration 92** (to 1.6e10). Stopped. The GHG-only cut is being solved (Gurobi, cuOpt).
+- cuOpt with presolve off reached the barrier in under a minute on the every-row cut, then spent over 20 min in cuDSS's
+  symbolic factorisation (ADAT 3.46e8 nonzeros) without an iteration; stopped.
+
+### 7. The arcs (on the GHG-only cut)
+
+How the arcs are made (`col_builder.get_cols`, step 5): every source a cell holds in the base year gets an arc to
+every target T_MAT allows, filtered only by EXCLUDE and the no-go zones; none is removed on economic or structural
+grounds. An arc is a share (0–1); its coefficients are per-hectare values times the blob's area.
+
+| | |
+|---|---|
+| arcs | 14.52 M of 25.17 M columns (58 %): ag → ag 8.28 M, ag → non-ag 6.21 M, non-ag → ag 35 k |
+| arcs with a twin (same blob and target, another source, same AUD/ha to 1 AUD and t/ha to 1e-3) | 10.26 M (71 %): ag → ag 5.15 M, ag → non-ag 5.10 M |
+| two-way pairs (A → B and B → A in one blob) | 1.74 M; a round trip costs ≥ 9,000 AUD/ha: no free cycle |
+| dead arcs (out of an irreversible non-ag source) / near-fixed columns (0 < ub − lb < 1e-6) | 0 / 3: the two causes of 20261126 are fixed in the code |
+| the GHG row's Σ\|a\| | **98.4 % on 855 k ag → ag arcs**; ag 0.2 %, ag management 0.2 %, non-ag 1.2 %; ag → non-ag and non-ag → ag none |
+
+| tCO2e per hectare | median | p90 | max |
+|---|---|---|---|
+| ag → ag arcs with a GHG entry (one-off) | 463 | 1,330 | 6,656 (4,905 negative, to −68) |
+| ag nodes (a year) | 0.17 | | 19.5 |
+| non-ag nodes (a year) | −4.6 | | |
+| ag management (a year) | −0.09 | | |
+
+- The arcs that carry the row (share of Σ|a|): Unallocated natural → Beef modified 9.6 %, → Hay 7.8 %, → Sheep modified
+  7.4 %, → Winter cereals 6.8 %, → Winter legumes 4.9 %, → Dairy modified 4.7 %, → Winter oilseeds 3.9 %, → Beef
+  natural land 3.6 % (median 145 t/ha), → Sheep natural land 3.1 %; Beef natural → Beef modified 3.0 %.
+- Their blobs span 90 ha to 1.2 M ha (median 115 ha). The row's range is the two multiplied: the one-off clearing
+  against annual flows in one annual row (~3 orders per hectare), and the blob area (~4 orders). Splitting blobs works
+  on the second only — why the range came down and the barrier did not change.
+- The clearing emission is `CO2E_STOCK_UNALL_NATURAL_TCO2_HA` × (1 − habitat contribution) × area, a stock built from
+  `natural_land_t_co2_ha.nc` whose soil part is a change, not a stock: the negative arcs are clearing counted as
+  sequestration (an open question on the data's use, not settled here).
+- Section 1 fits: the arcs' entries removed, the year solves in 175 iterations without a reset; clipped at 25, it
+  solves after one.
+- **Separable?** Per blob, with a reference source s0, an arc's value c(s → t) is a(s) + b(t) iff c(s, t) − c(s0, t)
+  is the same for every target both reach:
+
+| block | arcs | a hub's S + T | GHG the same for every target of a source | GHG separable | cost separable (1 AUD/ha) |
+|---|---|---|---|---|---|
+| ag → ag | 8.28 M (2.9 sources, 8.8 targets a blob) | 3.80 M | 88.2 % | 99.3 % | 82.1 % (the rest off by 1,000–91,000 AUD/ha) |
+| ag → non-ag | 6.21 M (3.4 sources, 6.7 targets) | 2.55 M | 100 % (no GHG) | 100 % | 33.8 % (off by 1,333–9,333 AUD/ha) |
+| non-ag → ag | 35 k (1 source a blob) | — | 100 % | — | — |
+
+  The GHG of an arc is, in nearly every blob, a property of its source (what leaving it releases) plus at most one of
+  its target. The cost is not separable for 18 % of the ag → ag and 66 % of the ag → non-ag source pairs.
+
+### What it leaves
+
+- Splitting blobs is exact and bounds every row's range, but it does not cure the barrier: the GHG row's trouble is
+  the arcs, not the range as such (the clipped model kept entries of 1e-11 and solved).
+- Dropping wide-row entries under 1e-4 after grouping is cheap in accuracy once blobs are split, and does not cure it
+  either.
+- Next: the arcs themselves — many, unpruned, 71 % alike, and carrying one-off clearing emissions in an annual row:
+  whether an arc's cost and GHG separate into a source part and a target part (then S × T arcs a blob can run through
+  S + T, exact), which arcs make no sense, and the clearing carbon's data.
+- Not in LUTO: nothing here changes `luto/`.
+
+### 8. The slivers: a base year solved without crossover
+
+Xinhao's runs solved some years with Crossover 0 (`NumericFocus, Method, Crossover, Presolve, BarHomogeneous` =
+(0, 2, 0, −1, 1)), adopted because Crossover −1 ended in a false "Infeasible" after the uncrush on two years. Every
+hard year tested on 2026-12-03/04 sits on such a base: `GHG_high_BIO_off_CUT_50_SSP126` 2037 (base 2036) and 2040
+(2039), `GHG_high_BIO_high_CUT_50_SSP585` 2049 (2048), `GHG_high_BIO_high_CUT_50_SSP126` 2043 (2042).
+
+An example cell of the 2040 model (a blob of 113 ha): Unallocated natural land at a base share of 1.000, and beside it
+Beef natural land 1.18e-6, Sheep natural land 1.17e-6, Hay 7.6e-7, Beef and Sheep modified land 3.4e-7 and 3.3e-7. The
+two above 1e-6 are sources, each with arcs to every target its land use may reach, at the same AUD/ha and tCO2e/ha as
+the main source's arcs to the same targets, though they can carry at most ~1.2e-6 of the cell.
+
+The arcs of the 2040 model by their source's base share:
+
+| source's base share | arcs | share of the arcs | share of the GHG row's Σ\|a\| |
+|---|---|---|---|
+| < 1e-5 | 8.92 M | 61.4 % | 0.7 % |
+| 1e-5 – 1e-4 | 1.36 M | 9.4 % | ~0 |
+| 1e-4 – 0.1 | 0.10 M | 0.7 % | ~0 |
+| ≥ 0.1 | 4.15 M | 28.5 % | 97.7 % |
+
+Shares in [1e-6, 1e-4) in the stored solutions, year by year, of two runs (ag land use; non-ag the same pattern):
+
+| | crossover in every year (`GHG_off_BIO_high_CUT_50`) | crossover to 2041, Crossover 0 from 2042 (`GHG_high_BIO_off_CUT_50`) |
+|---|---|---|
+| 2010–2041 | 0 | 0–1 |
+| 2042 | 12 | **2,057,409 in 443,945 cells** |
+| 2043–2048 | 0–12 | 1.4–1.9 M in 504–527 k cells |
+| 2049–2050 | 0 | — |
+
+- A vertex leaves none; each solve without crossover makes its own ~1.5–2 M (they do not pile up year on year, they
+  are there as long as Crossover 0 is). A year re-solved with crossover clears them.
+- What this changes in the sections above: the twin arcs are the slivers' fans; the near-fixed columns they add (their
+  room at the feasibility tolerance) may be part of what the barrier fights, on top of the GHG row's range.
+- What it does not change: the GHG row's Σ|a| sits on the main sources (97.7 %), so its range — one-off clearing
+  emissions against annual flows, times the blob area — is the same on a crossover base; and the years whose GHG row
+  binds were hard on crossover bases too (`GHG_high_BIO_off_CUT_50_SSP126` 2030–2035 went to the GPU price search).
+- Next: the GHG row on the GPU on a year whose base is a vertex (`GHG_high_BIO_off_CUT_50` 2041: base 2040 solved by
+  the price search and crossover, the GHG row binding at 687 AUD/t) — first unchanged, to see that it fails there too,
+  then with the blob split and the arcs cleaned one at a time.
+- The runs: every year solved with Crossover 0 is being solved again with crossover, from each run's first such year.
+
+---
+
+## 20261203 — neither the variable in hectares nor zeroing the objective's coefficients under 100 AUD makes the hard RES1 years solvable; 2037 is no test bed (it solves unchanged here)
+
+### TL;DR
+
+Two ideas tried on the RES1 years whose barrier fails at NumericFocus 0 (Xinhao's Paper 2 runs, GHG row in the model,
+cell grouping on); neither is a fix.
+
+- **Objective coefficients with |c| < 1e-4 million AUD (100 AUD per column) set to 0**: 2037
+  (`GHG_high_BIO_off_CUT_50_SSP126`) solved at NF0 — optimal in 229 iterations, 1,447 s, 0.01 % of the objective lost —
+  where the run's NF0 ended in `Numerical trouble` at 345. **That proves nothing: the UNCHANGED 2037 model also solves
+  on this machine at the same rung** (16 threads: optimal in 217 iterations, 1,633 s, objective 13,360.64; checked at
+  22:29, after the claim). The run failed on another machine with other threads, and the barrier's path depends on
+  both. On **three more hard years none solved**: the zeroing carried 2040 and 2043 through the middle of the barrier
+  without the reset the unchanged models had, but all three stalled in the last steps (dual infeasibility jumping, or
+  primal infeasibility crawling), were reset by Gurobi, and ended `Sub-optimal` (2043) or crawled for 2.5 h until
+  stopped (2049, 2040).
+- **The variable as AREA** (y = area · x, every coefficient per hectare): 2037 broke down near the optimum as before.
+
+### The year and the setting
+
+- Tables built as the run builds them (the run's code, its settings, its checkpoint of 2036), grouped: 7.78 M rows,
+  12.75 M columns, 55.0 M nonzeros (237,604 blobs from 4.22 M cells).
+- Every solve below at the run's failing rung: NumericFocus 0, Method 2 (barrier), Crossover 0, Presolve −1,
+  BarHomogeneous 1, ScaleFlag 2, BarIterLimit 3000; 32 threads, one machine (AMD EPYC 9654P).
+- Gurobi's ranges as built: matrix [1e-11, 6e3], objective [4e-9, 2e5], rhs [8e-14, 9e3].
+
+### 1. Objective coefficients under 100 AUD set to 0: solved — as the unchanged model does here
+
+| | |
+|---|---|
+| coefficients set to 0 | 41,474 of 12.43 M (0.3 %); Σ\|c\| 2.1 M AUD |
+| objective range | [4e-9, 2e5] → [1e-4, 2e5] (1e13 → 2.4e9) |
+| presolved model | identical (5,372,475 rows, 9,924,545 columns, 46,742,665 nonzeros): Gurobi's counts are the matrix's |
+| status | 2, optimal |
+| barrier | 229 iterations, 1,447 s, 1,631 work units |
+| full objective at x | 13,360.88 (the run's NF2 optimum 13,362.28: −1.4 M AUD, 0.01 %) |
+
+- The first ~20 iterations match the unchanged model's to 8 digits; from there the path differs and never breaks down.
+- Lower thresholds do nothing here: |c| < 1e-8 (0.01 AUD) is 2 coefficients, < 1e-6 (1 AUD) 177.
+- Why it can matter: `OPTIMALITY_TOLERANCE` is 1e-6 of a million AUD, 1 AUD. Coefficients down to 4e-9 (0.004 AUD) sit
+  below what the optimality test can resolve, yet they stay in the normal equations of every barrier step; near the
+  optimum, where each column must be resolved to its bound or left between, they are noise in the hardest steps.
+  (An interpretation from this one year, not a measurement.)
+- The solution (crossover off, an interior point) in the tables' units: 127 ag-management columns above their ub of 1
+  by up to 0.032, and their `ag_mgt_link` rows by the same; GHG over its cap by 1,378 t (1.3e-5 of 102.9 Mt); demand by
+  3.4 t at most (1.5e-5); node balance and source cap within 6e-7. The excess is the crossover-0 point's, not the
+  zeroed coefficients' (they change no row); whether the runs' accepted crossover-0 solutions carry the same is not
+  checked yet.
+- This is not the objective floor retired on 2026-11-23 (`SOLVER_COEFF_MIN`, 100 AUD as well): that was measured on
+  years that solve anyway (no gain in speed or stability), together with the floor on the rows. Here it is the
+  objective alone, on a year that does not solve without it.
+
+### 2. The variable in hectares: not solvable at NF0 either
+
+The idea: every column is a share of its cell, so every coefficient carries the cell's area, and under cell grouping
+the summed area of a blob (here 89.8 ha to 1.02e7 ha). With y = area · x the coefficients become per-hectare inputs
+and the blob size moves into the bounds. An exact change of variable, made only where the Gurobi model is built
+(columns / area, bounds × area, the wide rows rescaled again by `contract`'s rule; x = y / area and the duals handed back
+in the tables' units). A two-cell check gives the same x, objective and duals.
+
+| variant | ranges (Gurobi) | outcome |
+|---|---|---|
+| per-cell rows × area too (all in ha) | objective [3e-11, 0.3], bounds [9e-5, 1e7], rhs to 1e7 | presolve: "infeasible or unbounded" in 5 s |
+| per-cell rows left in shares | as above, rhs to 3e6 | broke down at 131–140 (restart), converged to 270 (primal / dual 6.4e3 / 1.6e4), then dual infeasibility 4e-5 → 1–10, stuck |
+| all in area, unit 1e6 ha (tolerance = 1 ha) | matrix [3e-8, 3e4], objective [3e-5, 3e5] | broke down at 141–150, re-converging when stopped (298) |
+
+- Why the first variant is infeasible: share noise of ~1e-7 (float32 bounds; a blob's cells equal to
+  `ROUND_DECIMALS`) × a blob of 1e6–1e7 ha is up to 0.34 ha, beyond Gurobi's absolute 1e-6. 102 rows over the column box
+  (67 `ag_mgt_link`, 35 `node_balance_nonag`); in units of 100 ha still 65, of 1e4 ha 6, of 1e6 ha none. No single unit
+  suits blobs from 90 ha to 1e7 ha: the share keeps every cell's tolerance relative.
+- The matrix range barely moves (5e14 → 3e13): its smallest entries are small per-hectare values, not blob sizes. The
+  objective's spread falls ~5,000x, and the barrier still breaks down: the objective's range alone is not what the
+  zeroed coefficients change (they remove the smallest values; the area divides every value).
+- A proxy tried first on a saved LP (each column scaled by the geometric mean of its own entries, the objective
+  included) is no test of the area variable: every column holds a ±1 entry of a structural row, so its scale followed
+  its smallest entry, not its area, and 5 % of the columns got a scaled ub under 1e-6.
+- The code (`settings.VARIABLES_IN_HECTARES`, `cols['area']`, `solver.hectare_model`) was tested on a branch and
+  dropped on 2026-12-04: nothing of it is in LUTO.
+
+### Replication (2026-12-03 18:14–20:47)
+
+The same zeroing (|c| < 1e-4) at the same rung, 24 threads each, on three more hard years' saved LPs (GHG row in).
+These used Gurobi's default BarConvTol (1e-8, the run's 1e-5): it decides only when the barrier stops, not its path, and
+none came near 1e-5 either.
+
+| year | before | objective coefficients set to 0 | status |
+|---|---|---|---|
+| `GHG_high_BIO_high_CUT_50_SSP585` 2049 | NF0 `Numerical trouble` at 356 iterations | 28,232 | **not solved**: reset at 166→167 (the unchanged model at 122→123, to the SAME point to 9 digits — a Gurobi reset, not a blow-up); past 356, then crawling (primal infeasibility 11 at 500, 1.45 at 904); stopped at 904 iterations, 9,116 s |
+| `GHG_high_BIO_high_CUT_50_SSP126` 2043 | NF0 at the 1,000-iteration limit after 9.8 h | 36,887 | **not solved**: smooth to a 0.4 % gap at ~290, then dual infeasibility 1e-5 → 1e-2, a reset at ~470; `Sub-optimal termination` at 538 iterations, 8,156 s |
+| `GHG_high_BIO_off_CUT_50_SSP126` 2040 | NF0 and NF2 `Numerical trouble` | 59,298 | **not solved**: no breakdown through 100–150 (where the run's NF0 broke), a 1.2 % gap at ~330, then the dual objective stuck and dual infeasibility 7e-4 → 4e-2; reset at ~470; stopped at 609 iterations, 9,112 s |
+
+### cuOpt on the zeroed objective
+
+cuOpt 26.08's GPU barrier (L40S; the runs' GPU settings — PSLP presolve, no crossover, primal 1e-6 relative / 1e-3
+absolute, dual 1e-2, gap 1e-5) on `GHG_high_BIO_off_CUT_50_SSP126` 2040 with the same zeroing and the GHG row kept:
+`NumericalError` at iteration 0 ("Search direction computation failed": the normal-equation solve's residual 2.2e6
+against a right-hand side of 1.1e9), after 932 s of presolve and symbolic factorization (40 GB of VRAM). The same
+failure as without the zeroing: the objective's small coefficients are not what breaks cuOpt on the GHG row.
+
+### What it leaves
+
+- Neither change goes into LUTO: the zeroing is not a fix for the hard years, and the area variable is not either
+  (its code dropped on 2026-12-04).
+- The last barrier steps stall on these years whatever the objective's range; the GHG row is the suspect the records
+  already name (cuOpt and CPU failures traced to it). Untested here: the same zeroing with the GHG row left out, to
+  see whether the tail stall is the row's.
+
+---
+
 ## 20261127 — water rows with a negative limit put Gurobi's barrier into "Numerical trouble" on whole RES1 years; LUTO unchanged
 
 ### TL;DR
