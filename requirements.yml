@@ -44,4 +44,5 @@ dependencies:
       - cplex==22.2.0.1
       - docplex==2.32.264
       # NVIDIA cuOpt: GPU solving engine in progress, not used by the model yet; Linux / WSL only (skipped on Windows).
-      - cuopt-cu13==26.8.0 ; sys_platform == "linux"
+      # 26.10.1 (2026-12-06): 26.8.0 fails at barrier iteration 1 on models with one very wide row (the GHG row); 26.10.1 solves them.
+      - cuopt-cu13==26.10.1 ; sys_platform == "linux"
