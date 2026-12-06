@@ -50,7 +50,9 @@ def _read_concat(paths, ignore_index=True):
     single empty frame carrying the first path's columns (schema) so downstream .assign/.replace/
     column ops do not crash. Replaces the fragile `pd.concat([... if not df.empty])` idiom, which
     raised "No objects to concatenate" when a category was empty in every year (e.g. a scenario
-    with zero non-ag revenue)."""
+    with zero non-ag revenue).
+    See docs/FINDINGS.md, 20260529 ('create_report_data profiling'), 20260702.
+    """
     frames = [df for _p in paths if not (df := pd.read_csv(_p, engine='pyarrow')).empty]
     if frames:
         return pd.concat(frames, ignore_index=ignore_index)
@@ -189,6 +191,7 @@ def build_out_dict_bulk(df_wide_pct, df_wide_area, key_cols):
 
     The returned dict is nested in the order of key_cols, with leaf dicts:
         {'Percent': [...records...], 'Area': [...records...]}
+    See docs/FINDINGS.md, 20260529 ('create_report_data profiling').
     """
 
     def _df_to_keyed(df):
@@ -2831,7 +2834,10 @@ def process_transition_data(files, SAVE_DIR):
 
 
 def process_biodiversity_data(files, SAVE_DIR):
-    """Process and save biodiversity data (Section 6)."""
+    """Process and save biodiversity data (Section 6).
+
+    See docs/FINDINGS.md, 20260529 ('create_report_data profiling'), 20260530 ('Biodiversity report fixes').
+    """
 
     bio_rank_dict = {}
     

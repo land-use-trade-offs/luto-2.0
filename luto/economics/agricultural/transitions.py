@@ -39,7 +39,9 @@ from luto.economics.agricultural.water import get_wreq_matrices
 @lru_cache(maxsize=1)
 def get_base_dvar_mj_cell_map(data: Data, base_year: int) -> dict:
     """{(from_m, from_j): cells} — the source cells of every base-year ag (lm, lu) above the ROUND_DECIMALS noise floor.
-    One map (cached per (data, base_year)) feeds the solver's per-source slices, target eligibility and ghg.py."""
+    One map (cached per (data, base_year)) feeds the solver's per-source slices, target eligibility and ghg.py.
+    See docs/FINDINGS.md, 20260908, 20260701.
+    """
     noise = 10 ** (-settings.ROUND_DECIMALS)
     base_dvar_mrj = data.ag_dvars[base_year]
     return {
@@ -85,7 +87,9 @@ def get_ag2ag_ub_src(data: Data, base_dvar_mrj: np.ndarray, from_m: int, from_j:
 def get_ag2ag_ub(data: Data, base_year: int) -> np.ndarray:
     """ag→ag target upper bound (NLMS, NCELLS, N_AG_LUS), fractional: the base-year share of every source LU that can reach to_j
     (T_MAT finite), × EXCLUDE × no-go — get_ag2ag_ub_src summed over the sources, the matmul doing the summing. Ag-source
-    component only; nonag2ag adds its own share in the combined ag ub."""
+    component only; nonag2ag adds its own share in the combined ag ub.
+    See docs/FINDINGS.md, 20260908.
+    """
     # Transition exclusion (T_MAT): binary allow/disallow per (from_j → to_j).
     t_ag2ag_jj = (~np.isnan(
         data.T_MAT.sel(from_lu=data.AGRICULTURAL_LANDUSES, to_lu=data.AGRICULTURAL_LANDUSES).values
@@ -103,7 +107,9 @@ def get_ag2ag_ub(data: Data, base_year: int) -> np.ndarray:
 
 def get_transition_matrices_ag2ag(data: Data, yr_idx: int, from_m: int, from_j: int, cells=None, separate=False):
     """Per-source ag2ag cost primitive, unmasked: the amortised cost of leaving (from_m, from_j) for every (to_m, to_j) on `cells`,
-    (NLMS, len(cells), N_AG_LUS) [to_m, r, to_j] = establishment + water-licence delta + GHG release × carbon price (separate=True → dict)."""
+    (NLMS, len(cells), N_AG_LUS) [to_m, r, to_j] = establishment + water-licence delta + GHG release × carbon price (separate=True → dict).
+    See docs/FINDINGS.md, 20260702.
+    """
     yr_cal = data.YR_CAL_BASE + yr_idx
     if cells is None:
         cells = np.arange(data.NCELLS)
@@ -378,7 +384,9 @@ def get_agricultural_management_adoption_limits(data: Data, yr_idx) -> Dict[str,
 
 def get_trans_lb_ag_man(data: Data, base_year) -> dict[str, dict]:
     """{am: (NLMS, NCELLS, N_AG_LUS) lower bound} for the next solve: the base-year adoption, clamped to its host ag dvar (the
-    am ≤ ag link is a row, so a reported am can exceed ag by FeasibilityTol) and floor-truncated to ROUND_DECIMALS."""
+    am ≤ ag link is a row, so a reported am can exceed ag by FeasibilityTol) and floor-truncated to ROUND_DECIMALS.
+    See docs/FINDINGS.md, 20260604.
+    """
 
     if base_year == data.YR_CAL_BASE or base_year not in data.ag_man_dvars:
         return {

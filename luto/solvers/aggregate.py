@@ -71,7 +71,9 @@ class Grouping(NamedTuple):
 
 def group_tables(tables: Tables, area_r: np.ndarray, region2cell: xr.Dataset) -> Grouping:
     """The step's tables grouped: the blobs (``get_blobs``), the transform (``aggregate``), then the grouped wide rows'
-    range narrowed when asked (``condition_grouped``)."""
+    range narrowed when asked (``condition_grouped``).
+    See docs/FINDINGS.md, 20261118.
+    """
     print('Grouping the cells...', flush=True)
     n_gbf8_rows = int((tables.rows['family'].values == 'GBF8').sum())
     if n_gbf8_rows:
@@ -111,7 +113,10 @@ def check_grouping_settings() -> None:
 # ═══════════════════════════ the blobs: which cells share a decision ═══════════════════════════
 
 def get_blobs(tables: Tables, area_r: np.ndarray, region2cell: xr.Dataset, type_id: np.ndarray) -> np.ndarray:
-    """The blob of every cell: the same key (exact) and the same SVD bin (close). `type_id`: get_column_types(cols)."""
+    """The blob of every cell: the same key (exact) and the same SVD bin (close). `type_id`: get_column_types(cols).
+
+    See docs/FINDINGS.md, 20261118.
+    """
     row_matrix, rows, cols, obj = tables
     cell = cols['cell'].values.astype(np.int64)
     n_cells = area_r.size
@@ -258,7 +263,9 @@ def aggregate(tables: Tables, blob_of_cell: np.ndarray, type_id: np.ndarray) -> 
 
 def group_columns(cols: xr.Dataset, cell: np.ndarray, blob_of_cell: np.ndarray, type_id: np.ndarray) -> tuple[xr.Dataset, sparse.csr_matrix]:
     """(the grouped column table, col_map): one column per (blob, column type), lb the largest and ub the smallest of
-    its cells'."""
+    its cells'.
+    See docs/FINDINGS.md, 20261118.
+    """
     n_cols = cell.size
     n_types = int(type_id.max()) + 1
     first_col, new_col = number_by_first(blob_of_cell[cell] * n_types + type_id)
@@ -454,7 +461,9 @@ def get_column_types(cols: xr.Dataset) -> np.ndarray:
     """The type of every column — what it is: its block and every integer field of the column table but where it is
     (LOCATION_FIELDS) — as one integer, numbered in sorted order. Read off the table, so a field added to the column
     space is part of the type without a change here. pd.factorize with sort=True numbers them as np.unique did, by
-    hashing instead of sorting every column."""
+    hashing instead of sorting every column.
+    See docs/FINDINGS.md, 20261123 ('a RES1 step's work').
+    """
     fields = [pd.factorize(cols['block'].values)[0].astype(np.int64)]
     for name in cols.data_vars:
         if cols[name].dtype.kind == 'i' and name not in LOCATION_FIELDS:

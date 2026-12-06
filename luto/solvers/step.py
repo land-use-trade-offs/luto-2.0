@@ -49,7 +49,9 @@ def solve_step(tables: Tables, inputs: RowInputs, rowgen: RowGen | None, target_
     The tables (``tables.Tables``) are the only state: every operation returns a new one and every solve builds a
     fresh ``LutoSolver`` from it. ``on_first_model`` is called with the first Gurobi model built (the debug MPS). Returns
     (accepted, x, status, solver) — the last solver, built from the final tables (``solver.cols`` / ``rows`` / ``row_matrix`` /
-    ``obj``), x over its columns."""
+    ``obj``), x over its columns.
+    See docs/FINDINGS.md, 20261008.
+    """
     rows = tables.rows
     tables = relax(tables, np.flatnonzero(np.isin(rows['family'].values, settings.ELASTIC_FAMILIES) & rows['active'].values))
     relaxable = (tables.rows['slack_col'].values >= 0).any() or (rowgen is not None and (rowgen.open & (rowgen.mode == 'may_drop')).any())
@@ -90,7 +92,9 @@ def solve_step(tables: Tables, inputs: RowInputs, rowgen: RowGen | None, target_
 
 def solve_pass(tables: Tables, inputs: RowInputs, rowgen: RowGen | None, target_year: int, npass: int, params, cost_scale: float, on_first_model=None):
     """One pass over the tables: without row generation one solve; with it, the rounds (``rowgen.solve_rounds``).
-    Returns (accepted, x, status, solver, tables): the last solver and the tables it was built from."""
+    Returns (accepted, x, status, solver, tables): the last solver and the tables it was built from.
+    See docs/FINDINGS.md, 20261008.
+    """
     if rowgen is not None:
         return solve_rounds(tables, inputs, rowgen, target_year, npass, params, cost_scale, on_first_model)
     solver = build_solver(tables, inputs, cost_scale, on_first_model)

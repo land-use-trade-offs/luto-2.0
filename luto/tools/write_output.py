@@ -139,6 +139,7 @@ def get_year_gap(data: Data, yr_cal: int) -> int:
     Water, Transition area) so report outputs are independent of the
     simulation year-gap. The base year has no previous year and is treated
     as a single annual snapshot (gap = 1).
+    See docs/FINDINGS.md, 20260612.
     """
     simulated_year_list = sorted(data.lumaps.keys())
     yr_idx_sim = simulated_year_list.index(yr_cal)
@@ -172,6 +173,7 @@ def save2chunk(in_xr: xr.DataArray, chunks_dir: str, chunk_idx: int) -> list:
     CF-compressed) so create_report_layers can read it with
     cfxr.decode_compress_to_multi_index without any pre-processing.
     Returns [min, max] magnitude of the chunk (computed before writing to avoid disk reload).
+    See docs/FINDINGS.md, 20260529 ('Report layer pipeline').
     """
     Path(chunks_dir).mkdir(parents=True, exist_ok=True)
     n_cells = in_xr.sizes['cell']
@@ -460,6 +462,9 @@ def write_outputs(data: Data):
 
 
 def write_data(data: Data):
+    """Write every solved year's outputs, the tasks run in tiers by their peak memory, heaviest first.
+    See docs/FINDINGS.md, 20260521 (the tier scheduler), 20260722 (the write's peak memory).
+    """
     # the solved years up to the last one stored (none in a run that solved no year), and the base year first when
     # settings.WRITE_BASE_YEAR is on
     solved = [yr for yr in settings.SIM_YEARS if data.last_year is not None and yr <= data.last_year]
@@ -474,6 +479,9 @@ def write_data(data: Data):
     max_workers = min(os.cpu_count(), 32)
 
     def get_n_jobs(peak_mb):
+        """The workers a tier can run at once: the memory budget left beside the parent's `data`, per task + worker.
+        See docs/FINDINGS.md, 20260722.
+        """
         # Budget = TOTAL RAM (WRITE_REPORT_MAX_MEM_MB) minus the parent's resident `data` (measured
         # live, so it tracks year/RESFACTOR growth and the magnitude lists), divided per concurrent
         # worker by its task working set + a fixed per-worker overhead (interpreter + libs + the
@@ -566,6 +574,7 @@ def write_output_single_year(data: Data, yr_cal, path_yr):
     profiled at RESFACTOR=5, then scaled by (5/RESFACTOR)^2 for the actual run resolution).
     write_data uses them to compute n_jobs = floor(WRITE_MEM_BUDGET_MB / peak_delta_mb),
     so tasks that fit multiple times within the budget run in parallel automatically.
+    See docs/FINDINGS.md, 20260521.
     """
     if not Path(path_yr).is_dir():
         os.mkdir(path_yr)
@@ -890,6 +899,7 @@ def write_quantity(data: Data, yr_cal: int, path: str) -> np.ndarray:
     Covers: quantity comparison summary CSV, and per-category spatial NetCDF/CSV outputs.
     'yr_cal' is calendar year. Includes impacts of land-use change, productivity
     increases, and climate change on yield.
+    See docs/FINDINGS.md, 20260612.
     """
 
     # ==================== Total / Comparison Summary ====================
@@ -1074,7 +1084,9 @@ def write_economics(data: Data, yr_cal, path):
     quantities the solver charged — computed from the solved delta dicts
     (`data.delta_dvars_ag2ag[yr_cal]` / `data.delta_dvars_ag2nonag[yr_cal]`, source-keyed with leaves
     over each source's cells at the previous simulated year). They are absolute $ paid,
-    so they are NOT multiplied by any dvar downstream."""
+    so they are NOT multiplied by any dvar downstream.
+    See docs/FINDINGS.md, 20260612.
+    """
     yr_idx = yr_cal - data.YR_CAL_BASE
     gap = get_year_gap(data, yr_cal)  # annualise: divide period value matrices by this
 
@@ -1730,6 +1742,7 @@ def write_transition_ag2ag(data: Data, yr_cal, path, yr_cal_sim_pre=None):
     All annualised by `gap` (one-off change over the period since the previous simulated year).
     At the base year there are no transitions: CSVs are header-only and each NetCDF carries a single
     all-'ALL' zero layer to keep the schema alive.
+    See docs/FINDINGS.md, 20260702.
     """
 
     yr_idx = yr_cal - data.YR_CAL_BASE
@@ -1953,6 +1966,7 @@ def write_transition_ag2nonag(data: Data, yr_cal, path, yr_cal_sim_pre=None):
       - GHG   : non-ag GHG matrix × D                  t CO2e on the newly converted area
       - Water : non-ag net-yield matrix × D            ML yield change on the newly converted area
     All annualised by `gap`. At the base year: header-only CSVs + one all-'ALL' zero layer per NetCDF.
+    See docs/FINDINGS.md, 20260702.
     """
 
     yr_idx = yr_cal - data.YR_CAL_BASE
@@ -2161,7 +2175,9 @@ def write_transition_ag2nonag(data: Data, yr_cal, path, yr_cal_sim_pre=None):
 def write_transition_nonag2ag(data: Data, yr_cal, path, yr_cal_sim_pre=None):
     """Annualised by `gap`: transition cost matrix represents a one-off change incurred
     over the period since the previous simulated year, so is divided by `gap` to
-    express as an annual rate."""
+    express as an annual rate.
+    See docs/FINDINGS.md, 20260702.
+    """
 
     # Set up
     simulated_year_list = sorted(list(data.lumaps.keys()))
@@ -2329,6 +2345,7 @@ def write_area_transition_start_end(data: Data, path, yr_cal_end):
     No annualisation: this is a cumulative area over the whole horizon, so `gap` does not apply.
     Exact up to within-pool fungibility (land units inside one (cell, lm, lu) pool are
     indistinguishable — inherent to the model).
+    See docs/FINDINGS.md, 20260702.
     """
 
     yr_cal_start = data.YR_CAL_BASE
@@ -2603,6 +2620,7 @@ def write_ghg(data: Data, yr_cal: int, path: str):
     Covers: total/limit summary, off-land commodity, agricultural land-use,
     non-agricultural land-use, agricultural management, land-use transition
     penalties, and cross-category sum.
+    See docs/FINDINGS.md, 20260612.
     """
     yr_idx = yr_cal - data.YR_CAL_BASE
     gap = get_year_gap(data, yr_cal)  # annualise: divide period value matrices by this
@@ -3160,7 +3178,9 @@ def write_biodiversity_quality_scores(data: Data, yr_cal, path):
     ''' No annualisation needed: biodiversity quality scores are a point-in-time
     snapshot (stock) derived from the `yr_cal` lumap, not a flow over `gap` years.
 
-    Biodiversity overall quality scores — computed for every BIO_QUALITY_LAYER backend. '''
+    Biodiversity overall quality scores — computed for every BIO_QUALITY_LAYER backend.
+    See docs/FINDINGS.md, 20260521 (its memory, not yet fixed).
+    '''
 
     # Invariant setup
     yr_idx_previous = sorted(data.lumaps.keys()).index(yr_cal) - 1
@@ -3667,7 +3687,9 @@ def write_biodiversity_GBF3_NVIS_scores(data: Data, yr_cal: int, path) -> None:
     derived from the `yr_cal` lumap, not a flow over `gap` years.
 
     Written whenever `WRITE_GBF3_NVIS` is not 'off', independently of `GBF3_NVIS_TARGET`.
-    'selected' narrows the output to the vegetation groups the solver constrained. '''
+    'selected' narrows the output to the vegetation groups the solver constrained.
+    See docs/FINDINGS.md, 20260530 ('Biodiversity report fixes').
+    '''
 
     if settings.WRITE_GBF3_NVIS == 'off':
         return f"Skipping Biodiversity GBF3 NVIS scores for year {yr_cal} as `WRITE_GBF3_NVIS` is set to 'off'"
@@ -4089,7 +4111,9 @@ def write_biodiversity_GBF4_SNES_scores(data: Data, yr_cal: int, path) -> None:
     derived from the `yr_cal` lumap, not a flow over `gap` years.
 
     Written whenever `WRITE_GBF4_SNES` is not 'off', independently of `GBF4_TARGET_SNES`.
-    'selected' narrows the output to the species the solver constrained. '''
+    'selected' narrows the output to the species the solver constrained.
+    See docs/FINDINGS.md, 20260530 ('Biodiversity report fixes'), 20260529 ('~200 GB memory'), 20260527 ('SNES sparse nonzero writer').
+    '''
 
     if settings.WRITE_GBF4_SNES == 'off':
         return f"Skipping Biodiversity GBF4 SNES scores for year {yr_cal} as `WRITE_GBF4_SNES` is set to 'off'"
@@ -4167,6 +4191,7 @@ def write_biodiversity_GBF4_SNES_scores(data: Data, yr_cal: int, path) -> None:
     )
 
     def _load_sparse_veg_scores(species_batch):
+        """See docs/FINDINGS.md, 20260527 ('SNES sparse nonzero writer')."""
         snes_layers_arr = np.array(
             [
                 data.block_mean(
@@ -4251,6 +4276,7 @@ def write_biodiversity_GBF4_SNES_scores(data: Data, yr_cal: int, path) -> None:
         return pd.MultiIndex.from_frame(aus_df[layer_cols].drop_duplicates()).sort_values()
 
     def _save_fullsize_layers(score, species_batch, species_nz_map, valid_layers, layer_dims, tmp_dir, sp_idx):
+        """See docs/FINDINGS.md, 20260529 ('~200 GB memory')."""
         score_layer_dims = [d for d in layer_dims if d in score.dims]
         species_pos = layer_dims.index('species')
 
@@ -4557,7 +4583,9 @@ def write_biodiversity_GBF4_ECNES_scores(data: Data, yr_cal: int, path) -> None:
     derived from the `yr_cal` lumap, not a flow over `gap` years.
 
     Written whenever `WRITE_GBF4_ECNES` is not 'off', independently of `GBF4_TARGET_ECNES`.
-    'selected' narrows the output to the communities the solver constrained. '''
+    'selected' narrows the output to the communities the solver constrained.
+    See docs/FINDINGS.md, 20260530 ('Biodiversity report fixes').
+    '''
 
     if settings.WRITE_GBF4_ECNES == 'off':
         return f"Skipping Biodiversity GBF4 ECNES scores for year {yr_cal} as `WRITE_GBF4_ECNES` is set to 'off'"

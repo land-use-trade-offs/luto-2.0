@@ -411,6 +411,7 @@ def get_ghg_transition_emissions(data: Data, from_m: int, from_j: int, cells=Non
     prices it once.
 
     This is the source-keyed per-cell emissions used by the delta GHG term (Σ flow_ghg·D).
+    See docs/FINDINGS.md, 20260625 ('ag→ag exact'), 20260701.
     """
     if cells is None:
         cells = np.arange(data.NCELLS)
@@ -441,7 +442,9 @@ def get_ghg_transition_emissions(data: Data, from_m: int, from_j: int, cells=Non
 def get_ghg_transition_emissions_from_base_year(data: Data, base_year: int) -> dict:
     """Exact: the source's raw emissions on its source cells. Slices come from the SHARED
     source map (get_base_dvar_mj_cell_map) so the leaves stay aligned with trans_source_ag and the
-    solver's per-source delta vars — never re-derive the cell slices independently here."""
+    solver's per-source delta vars — never re-derive the cell slices independently here.
+    See docs/FINDINGS.md, 20260701.
+    """
     # Lazy import to avoid the transitions <-> ghg import cycle.
     from luto.economics.agricultural.transitions import get_base_dvar_mj_cell_map
 

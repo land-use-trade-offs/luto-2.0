@@ -173,7 +173,9 @@ def clear_specks(ag_X_mrj: np.ndarray, non_ag_X_rk: np.ndarray, ag_man_X_mrj: di
     Run before the solution is stored, so the next year reads ONE array for everything it builds from the base: the
     sources and their arcs, the node constant `base`, the source caps, the upper bounds raised to the base, the
     non-ag and ag-mgt lower bounds — they agree as they did before. The source-keyed transition deltas are left as solved
-    (the flows the objective charged): a cleared share's arcs no longer match its stored share, by at most `floor`."""
+    (the flows the objective charged): a cleared share's arcs no longer match its stored share, by at most `floor`.
+    See docs/FINDINGS.md, 20261030 ('barrier specks'), 20261124.
+    """
     nlms, ncells, n_ag_lus = ag_X_mrj.shape
     ag_rx = ag_X_mrj.transpose(1, 0, 2).reshape(ncells, nlms * n_ag_lus)          # (cell, m·j), a copy
     speck_ag = (ag_rx != 0) & (ag_rx <= floor)

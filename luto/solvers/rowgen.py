@@ -45,7 +45,9 @@ class RowGen:
     ``rowgen_<year>.csv`` is written from): the target (``family``, ``name``, ``rhs``, the labels, ``mode``), the screen
     (``floor``, ``ceiling``, ``class``), the start (``start``, ``carried``), ``eager``, and the bookkeeping of the step
     (``row_of``, ``round_added``, ``pass_added``, ``dropped``, ``shortfall_pass1``, ``final``). Beside it, per target ×
-    cell, ``W``; per column, ``bio_coeff`` and ``bio_S``."""
+    cell, ``W``; per column, ``bio_coeff`` and ``bio_S``.
+    See docs/FINDINGS.md, 20261008.
+    """
 
     LABELS = ('region', 'GBF_target', 'GBF4_presence')                       # the label columns a target's row carries
 
@@ -373,7 +375,9 @@ def cell_floor_ceiling(cols: xr.Dataset, support: ColSupport, bio_coeff: np.ndar
     than its upper bound. The bounds are fractional and carry the transition rules (a target's ub is the base-year
     share of the cell's land uses that can reach it; Destocked is capped at the livestock-on-natural share, Riparian
     Plantings at the stream-buffer share), so the ceiling fills the cell's columns from the best contribution down,
-    each up to its ub, until the cell's share is used — and the floor the same from the worst up."""
+    each up to its ub, until the cell's share is used — and the floor the same from the worst up.
+    See docs/FINDINGS.md, 20261008; the screen's origin: 20260806.
+    """
     block = cols['block'].values
     cell = cols['cell'].values
     lb = cols['lb'].values.astype(np.float64)

@@ -208,7 +208,7 @@ To avoid double-counting the `add_all`-generated aggregate rows:
 | Setting | Default | Effect |
 |---------|---------|--------|
 | `GBF2_TARGET` | `'high'` | Scenario: `'off'`, `'low'`, `'medium'`, `'high'` |
-| `GBF2_PRIORITY_DEGRADED_AREAS_PERCENTAGE_CUT` | `15` | Top-N% of Zonation performance curve used as the priority mask |
+| `GBF2_PRIORITY_DEGRADED_AREAS_PERCENTAGE_CUT` | `15` | Top-N% of Zonation performance curve used as the priority mask; national, so it can exclude whole states (`docs/FINDINGS.md`, 20260518) |
 | `GBF2_TARGETS_DICT` | see above | Restoration fractions at key years per scenario |
 | `BIO_QUALITY_LAYER` | `'MNES_likely'` | Zonation quality layer used for both priority masking and bio-contribution scores |
 | `HCAS_CONTRIBUTION_PERCENTILE` | `'USER_DEFINED'` | HCAS percentile or mode for bio-contribution lookup |

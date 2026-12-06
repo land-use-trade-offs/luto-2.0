@@ -139,7 +139,9 @@ def get_ghg_side(parts: dict, subterms: dict, side: str) -> np.ndarray:
 
 def run_in_threads(calls: dict) -> dict:
     """Run every call of ``calls`` ({what: function of no argument}) in settings.LOADING_THREADS threads; {what: result}.
-    A call that raises raises here. The calls of one wave must not read each other's results."""
+    A call that raises raises here. The calls of one wave must not read each other's results.
+    See docs/FINDINGS.md, 20261123 ('a RES1 step's work').
+    """
     print(f"Getting {', '.join(calls)} ({settings.LOADING_THREADS} threads)...", flush=True)
     results = Parallel(n_jobs=settings.LOADING_THREADS, prefer='threads')(delayed(call)() for call in calls.values())
     return dict(zip(calls, results))
@@ -199,13 +201,19 @@ def get_limits(data: Data, yr_cal: int) -> dict[str, Any]:
 # ═══════════════════════════ the renewable cell sets: where solar and wind are kept out ═══════════════════════════
 
 def get_mask_gbf2_solar(data: Data) -> np.ndarray:
-    """Cell indices where solar is excluded by the GBF2 mask (empty when renewables or the exclusion are off)."""
+    """Cell indices where solar is excluded by the GBF2 mask (empty when renewables or the exclusion are off).
+
+    See docs/FINDINGS.md, 20260518.
+    """
     if not any(settings.RENEWABLES_OPTIONS.values()) or not settings.EXCLUDE_RENEWABLES_IN_GBF2_MASKED_CELLS:
         return np.empty(0, dtype=int)
     return np.where(data.RENEWABLE_GBF2_MASK_SOLAR)[0]
 
 def get_mask_gbf2_wind(data: Data) -> np.ndarray:
-    """Cell indices where wind is excluded by the GBF2 mask (empty when renewables or the exclusion are off)."""
+    """Cell indices where wind is excluded by the GBF2 mask (empty when renewables or the exclusion are off).
+
+    See docs/FINDINGS.md, 20260518.
+    """
     if not any(settings.RENEWABLES_OPTIONS.values()) or not settings.EXCLUDE_RENEWABLES_IN_GBF2_MASKED_CELLS:
         return np.empty(0, dtype=int)
     return np.where(data.RENEWABLE_GBF2_MASK_WIND)[0]

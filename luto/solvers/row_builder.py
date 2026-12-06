@@ -224,7 +224,9 @@ def get_obj(econ: EconomicInputs, cols: xr.Dataset, inputs: RowInputs) -> np.nda
     """The objective coefficient of every column (on ``col``), as Gurobi takes it: the operating economics on
     the accounting columns and the transition costs on the arcs, both signed for the objective in ``get_economics``
     — raw AUD, float32 — scaled to million AUD. No coefficient is dropped (the floor at 100 AUD was retired on
-    2026-11-23 with the rows' own, see ``contract``)."""
+    2026-11-23 with the rows' own, see ``contract``).
+    See docs/FINDINGS.md, 20261123 ('RES1 years that fail in barrier'), 20261203.
+    """
     # ── one gather over the six blocks: the operating economics on the accounting columns, the transition costs on the arcs ──
     obj = gather(
         cols, inputs, econ.ag_obj_mrj, 
@@ -240,6 +242,7 @@ def get_obj(econ: EconomicInputs, cols: xr.Dataset, inputs: RowInputs) -> np.nda
 def get_demand(inputs: RowInputs, cols: xr.Dataset, support: ColSupport):
     """
     Add `N_products` rows, each represeting a commodity's demand constraint.
+    See docs/FINDINGS.md, 20260519.
     """
     print("│   ├── Adding demand constraints (equality where lb==ub, else lower + upper)...")
 
@@ -349,7 +352,9 @@ def get_ghg_rhs(inputs: RowInputs) -> dict[str, float]:
 def get_ghg(inputs: RowInputs, cols: xr.Dataset):
     """Two global rows, agriculture and net LULUCF, in the years the target series bind (role 'BINDING');
     in the other years the series are benchmarks and no row is added (``simulation.store_solution`` reports both).
-    A row in settings.GHG_BENCHMARK_ROWS is a benchmark in every year: not added, reported with its deviation."""
+    A row in settings.GHG_BENCHMARK_ROWS is a benchmark in every year: not added, reported with its deviation.
+    See docs/FINDINGS.md, 20261123 ('RES1 years that fail in barrier'), 20261204.
+    """
     if settings.GHG_EMISSIONS_LIMITS == "off":
         print("│   ├── TURNING OFF GHG emissions constraints ...")
         return None, None
@@ -380,7 +385,9 @@ def get_ghg(inputs: RowInputs, cols: xr.Dataset):
 
 def get_bio_targets(inputs: RowInputs, support: ColSupport) -> tuple[pd.DataFrame, sparse.csr_matrix]:
     """Every family's targets as ONE table (a ``family`` column added; a label column a family has not is None) and
-    ONE (target × cell) weight matrix, in the model's row order — what row generation (``rowgen``) works from."""
+    ONE (target × cell) weight matrix, in the model's row order — what row generation (``rowgen``) works from.
+    See docs/FINDINGS.md, 20261008.
+    """
     tables, weights = [], []
     for family, got in (('GBF2', get_GBF2_targets(inputs)),
                         ('GBF3_NVIS', get_GBF3_NVIS_targets(inputs, support)),
@@ -700,7 +707,10 @@ def get_regional_adoption_nonag_sum(inputs: RowInputs, cols: xr.Dataset):
 
 
 def get_water(inputs: RowInputs, cols: xr.Dataset, support: ColSupport):
-    """One row per water region: Σ net yield · X over the region's columns ≥ limit (a net yield can be negative)."""
+    """One row per water region: Σ net yield · X over the region's columns ≥ limit (a net yield can be negative).
+
+    See docs/FINDINGS.md, 20261127.
+    """
     if settings.WATER_LIMITS != "on":
         print("│   ├── TURNING OFF water usage constraints ...")
         return None, None

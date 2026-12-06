@@ -52,7 +52,10 @@ ROW_FILL = {field: None if var.dtype == object else -1 for field, var in ROW_SCH
 
 
 def make_part(family: str, row_matrix: sparse.csr_matrix, rhs, sense, names, scale=None, **labels) -> tuple[sparse.csr_matrix, xr.Dataset]:
-    """One family's rows, as the pair (row_matrix, table)"""
+    """One family's rows, as the pair (row_matrix, table)
+
+    See docs/FINDINGS.md, 20261123 ('a RES1 step's work').
+    """
 
     n_rows = row_matrix.shape[0]
     unknown = set(labels) - set(ROW_SCHEMA.data_vars)

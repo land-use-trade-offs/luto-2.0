@@ -59,7 +59,7 @@ python luto/tools/create_task_runs/create_grid_search_tasks.py
 - `SCENARIO`: Auto-derived from SSP (e.g., 'SSP2')
 - `YIELD_RCP`: Auto-derived from SSP (e.g., 'rcp4p5'); picks the yield climate-impact file only. SSP '370' gives 'rcp6p0' (GAEZ v4 has no RCP 7.0)
 - `SIM_YEARS`: Simulation time periods (default: `list(range(2020, 2051, 5))` = 2020-2050 in 5-year steps)
-- `RESFACTOR`: Spatial resolution factor (1 = full resolution, >1 = coarser)
+- `RESFACTOR`: Spatial resolution factor (1 = full resolution, >1 = coarser; a model cell is its block's land-use cells — `docs/FINDINGS.md`, 20261119 'coarse inputs'; gaps to RES1: 20261120, 20261125)
 - `OBJECTIVE`: Optimization objective ('maxprofit' or 'mincost')
 
 ### Scenario Settings
@@ -80,11 +80,11 @@ python luto/tools/create_task_runs/create_grid_search_tasks.py
 - `AMORTISATION_PERIOD`: Period for cost amortization in years (default: 30)
 
 ### Environmental Constraints
-Every constraint is hard by default: there are no soft / penalised options; the one exception is opt-in — `ELASTIC_FAMILIES` (default `[]`) gives each row of the listed families a shortfall column at `ELASTIC_PENALTY` AUD per target missed in full (`tables.relax`, a pure function on the tables — the one mechanism for an up-front row and for one `rowgen` generates; the column carries the amount missed in the row's own units, |rhs| · s at coefficient ±1 with the penalty / |rhs| — `tables.slack_unit`, every reader divides by it — so the scaled rhs stays out of the matrix), the rows that fall short listed in `out_<year>/shortfall_<year>.csv`.
-- `GHG_EMISSIONS_LIMITS`: Greenhouse gas targets ('off', 'low', 'medium', 'high')
-- `WATER_LIMITS`: Water yield constraints ('on' or 'off')
+Every constraint is hard by default: there are no soft / penalised options; the one exception is opt-in — `ELASTIC_FAMILIES` (default `[]`; `docs/FINDINGS.md`, 20261008) gives each row of the listed families a shortfall column at `ELASTIC_PENALTY` AUD per target missed in full (`tables.relax`, a pure function on the tables — the one mechanism for an up-front row and for one `rowgen` generates; the column carries the amount missed in the row's own units, |rhs| · s at coefficient ±1 with the penalty / |rhs| — `tables.slack_unit`, every reader divides by it — so the scaled rhs stays out of the matrix), the rows that fall short listed in `out_<year>/shortfall_<year>.csv`.
+- `GHG_EMISSIONS_LIMITS`: Greenhouse gas targets ('off', 'low', 'high'); the GHG rows are what fails the barrier on hard RES1 years, CPU and GPU (`docs/FINDINGS.md`, 20261123 'RES1 years that fail in barrier', 20261204)
+- `WATER_LIMITS`: Water yield constraints ('on' or 'off'); a row with a negative limit can stall the barrier (`docs/FINDINGS.md`, 20261127)
 - `WATER_CLIMATE_CHANGE_IMPACT`: Apply climate change to water yields ('on' or 'off')
-- `WATER_STRESS`: Historical yield requirement fraction (default: 0.6 = 60%)
+- `WATER_STRESS`: Historical yield requirement fraction (default: 0.6 = 60%; 0.7 and 0.8 were infeasible from 2020: `docs/FINDINGS.md`, 20260602)
 - `CARBON_EFFECTS_WINDOW`: Years for carbon accumulation averaging (50, 60, 70, 80, or 90 years)
   - Must match available NetCDF data ages in input files
   - Determines annual sequestration rate by averaging total CO2 over this period
@@ -112,10 +112,10 @@ Every constraint is hard by default: there are no soft / penalised options; the 
 - Gurobi `Method` (algorithm; 2 = barrier) is not a standalone setting — it is the 2nd element of each `RETRY_PARAMS` tuple (default first attempt uses barrier). There is no `SOLVE_METHOD` setting.
 - `THREADS`: Parallel threads for optimization (default: 32)
 - `FEASIBILITY_TOLERANCE`: Solver feasibility tolerance (default: 1e-6)
-- `OPTIMALITY_TOLERANCE`: Optimality tolerance (default: 1e-2)
+- `OPTIMALITY_TOLERANCE`: Optimality tolerance (default: 1e-6, 1e-2 until 2026-11-20: `docs/FINDINGS.md`, 20261120)
 - `BARRIER_CONVERGENCE_TOLERANCE`: Barrier method convergence (default: 1e-5)
 - `RESCALE_FACTOR`: Target magnitude of the per-row rescale (default: 1e3) — `row_builder.contract` lands max|row| and |RHS| symmetrically around it
-- No coefficient threshold: `SOLVER_COEFF_MIN` (1e-4) was retired on 2026-11-23; `row_builder.contract` and `row_builder.get_obj` drop nothing (`docs/FINDINGS.md`, 20261123).
+- No coefficient threshold: `SOLVER_COEFF_MIN` (1e-4) was retired on 2026-11-23; `row_builder.contract` and `row_builder.get_obj` drop nothing (`docs/FINDINGS.md`, 20261123 'RES1 years that fail in barrier').
   - The former "stage 4" (floor the MERGED coefficient) existed because the θ-fold accounting view was substituted into every row with fold weights w ~ 1/RESFACTOR²; the fold itself was removed on 2026-09-08 (exact transition model only), so no policy coefficient is ever multiplied by a fold weight. See `docs/FINDINGS.md` (20260721 for the original diagnosis, 20260908 for the removal).
 - `BOUND_PROP_REL_TOL`: Relative margin of the pre-solve bound propagation, `solvers/row_bounds.py` (default: 1e-6). Every row's activity interval over the column box is compared with its rhs within max(10 × `FEASIBILITY_TOLERANCE`, `BOUND_PROP_REL_TOL` × max(|rhs|, Σ|a|·|bound|)) — relative to the magnitude of the row's terms, because the rounding of the sum grows with them, and never under the solver's own tolerance, so a row called IMPOSSIBLE is beyond anything the engine could accept. A row inside the margin is TIGHT or NEAR_REDUNDANT and always kept
 - `BOUND_PROP_DROP_FAMILIES`: Row families whose REDUNDANT rows are dropped before the model is built (default: `[]`; e.g. `['GBF3_NVIS', 'GBF4_SNES', 'GBF4_ECNES', 'GBF8']`). Exact — every point of the column box satisfies a redundant row — and the dropped rows are priced 0 in `shadow_prices_<year>.csv` (`dropped = True`). Every row is classified and written to `bound_report_<year>.csv` whatever the list holds; impossible and tight rows are never dropped

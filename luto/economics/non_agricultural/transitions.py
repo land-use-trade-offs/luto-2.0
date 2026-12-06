@@ -274,7 +274,9 @@ def get_destocked_from_ag(
 ) -> dict:
     """{(from_m, from_j): $/cell/yr} to Destocked - natural land: T_MAT transition + HCAS-weighted removal cost (livestock-natural
     sources only, else 0) + irrigation removal. The removal cost is EP establishment × the habitat gain destocking buys, the
-    same gap its biodiversity contribution is credited with: BIO_CONTRIBUTION_DESTOCKING - HCAS(from), floored at 0."""
+    same gap its biodiversity contribution is credited with: BIO_CONTRIBUTION_DESTOCKING - HCAS(from), floored at 0.
+    See docs/FINDINGS.md, 20260625 ('ag→nonag exact').
+    """
     t_j_raw      = data.T_MAT.sel(from_lu=data.AGRICULTURAL_LANDUSES, to_lu='Destocked - natural land').values
     irr_scalar   = settings.REMOVE_IRRIG_COST * data.DOLLAR_FACTOR * data.IRRIG_COST_MULTS[target_year]
     HCAS_benefit_mult = {
@@ -308,7 +310,9 @@ def get_destocked_from_ag(
 
 def get_transition_matrix_ag2nonag(data: Data, base_year: int, target_year: int, separate: bool = False) -> dict:
     """{non-ag lu: {(from_m, from_j): $/cell/yr over the source's cells}} — every ag→non-ag lever on ONE shared source map
-    (get_base_dvar_mj_cell_map), so the cost slices and the solver's per-source flow vars agree; BECCS reuses the EP costs."""
+    (get_base_dvar_mj_cell_map), so the cost slices and the solver's per-source flow vars agree; BECCS reuses the EP costs.
+    See docs/FINDINGS.md, 20260625 ('ag→nonag exact'), 20260629 ('get_transition_matrix_ag2nonag').
+    """
     mj_cell_map = get_base_dvar_mj_cell_map(data, base_year)
     return {
         'Environmental Plantings':       get_env_plant_transitions_from_ag(data, target_year, mj_cell_map, separate),
@@ -364,7 +368,9 @@ def get_nonag2ag_ub_src(data: Data, base_dvar_rk: np.ndarray, from_k: int, cells
 def get_nonag2ag_ub(data: Data, base_year: int) -> np.ndarray:
     """nonag→ag target upper bound (NLMS, NCELLS, N_AG_LUS), fractional: the base-year share of every non-ag source that can
     reach to_j (T_MAT finite), × EXCLUDE × no-go — get_nonag2ag_ub_src summed over the sources, the matmul doing the
-    summing. Non-ag-source component only; the combined ag ub adds the ag share."""
+    summing. Non-ag-source component only; the combined ag ub adds the ag share.
+    See docs/FINDINGS.md, 20261126 ('cuOpt's barrier slowed': dead arcs).
+    """
     # Transition exclusion (T_MAT): binary allow per (nonag k → to_j).
     t_kj = (~np.isnan(
         data.T_MAT.sel(from_lu=data.NON_AGRICULTURAL_LANDUSES, to_lu=data.AGRICULTURAL_LANDUSES).values
@@ -393,7 +399,9 @@ def get_env_plantings_to_ag(
     data: Data, target_year: int, k_cell_map: dict, separate=False
 ) -> dict:
     """{k: (NLMS, ncells_k, N_AG_LUS) $/cell/yr} from every non-ag source k over its cells: amortised T_MAT transition + water
-    licence (dryland source → full target requirement, plus irrigation setup on lm = irr); separate=True → {component: array}."""
+    licence (dryland source → full target requirement, plus irrigation setup on lm = irr); separate=True → {component: array}.
+    See docs/FINDINGS.md, 20260606, 20260629 ('crisp refactoring correctness audit').
+    """
 
     # Hoist invariants outside the per-k loop
     base_ep_to_ag_t = data.EP2AG_TRANSITION_COSTS_HA * data.TRANS_COST_MULTS[target_year]  # (N_AG_LUS,)
@@ -443,7 +451,9 @@ def get_sheep_agroforestry_to_ag(
     data: Data, target_year: int, k_cell_map: dict, separate=False
 ) -> dict:
     """{sheep_af_k: (NLMS, ncells_k, N_AG_LUS)} from Sheep Agroforestry over its source cells: AF_PROPORTION of the EP→ag cost
-    plus the rest as the ag2ag cost from dry Sheep, both evaluated on the same cells."""
+    plus the rest as the ag2ag cost from dry Sheep, both evaluated on the same cells.
+    See docs/FINDINGS.md, 20260629 ('crisp refactoring correctness audit'), 20260702.
+    """
     sheep_af_k = data.NON_AGRICULTURAL_LANDUSES.index('Sheep Agroforestry')
     cell_idx   = k_cell_map.get(sheep_af_k, np.array([], dtype=int))
     yr_idx     = target_year - data.YR_CAL_BASE
@@ -464,7 +474,9 @@ def get_beef_agroforestry_to_ag(
     data: Data, target_year: int, k_cell_map: dict, separate=False
 ) -> dict:
     """{beef_af_k: (NLMS, ncells_k, N_AG_LUS)} from Beef Agroforestry over its source cells: AF_PROPORTION of the EP→ag cost
-    plus the rest as the ag2ag cost from dry Beef, both evaluated on the same cells."""
+    plus the rest as the ag2ag cost from dry Beef, both evaluated on the same cells.
+    See docs/FINDINGS.md, 20260629 ('crisp refactoring correctness audit'), 20260702.
+    """
     beef_af_k = data.NON_AGRICULTURAL_LANDUSES.index('Beef Agroforestry')
     cell_idx  = k_cell_map.get(beef_af_k, np.array([], dtype=int))
     yr_idx    = target_year - data.YR_CAL_BASE
@@ -495,7 +507,9 @@ def get_sheep_carbon_plantings_belt_to_ag(
     data: Data, target_year: int, k_cell_map: dict, separate=False
 ) -> dict:
     """{sheep_cpb_k: (NLMS, ncells_k, N_AG_LUS)} from Sheep Carbon Plantings (Belt) over its source cells: CP_BELT_PROPORTION
-    of the EP→ag cost plus the rest as the ag2ag cost from dry Sheep, both evaluated on the same cells."""
+    of the EP→ag cost plus the rest as the ag2ag cost from dry Sheep, both evaluated on the same cells.
+    See docs/FINDINGS.md, 20260629 ('crisp refactoring correctness audit'), 20260702.
+    """
     sheep_cpb_k = data.NON_AGRICULTURAL_LANDUSES.index('Sheep Carbon Plantings (Belt)')
     cell_idx    = k_cell_map.get(sheep_cpb_k, np.array([], dtype=int))
     yr_idx      = target_year - data.YR_CAL_BASE
@@ -516,7 +530,9 @@ def get_beef_carbon_plantings_belt_to_ag(
     data: Data, target_year: int, k_cell_map: dict, separate=False
 ) -> dict:
     """{beef_cpb_k: (NLMS, ncells_k, N_AG_LUS)} from Beef Carbon Plantings (Belt) over its source cells: CP_BELT_PROPORTION
-    of the EP→ag cost plus the rest as the ag2ag cost from dry Beef, both evaluated on the same cells."""
+    of the EP→ag cost plus the rest as the ag2ag cost from dry Beef, both evaluated on the same cells.
+    See docs/FINDINGS.md, 20260629 ('crisp refactoring correctness audit'), 20260702.
+    """
     beef_cpb_k = data.NON_AGRICULTURAL_LANDUSES.index('Beef Carbon Plantings (Belt)')
     cell_idx   = k_cell_map.get(beef_cpb_k, np.array([], dtype=int))
     yr_idx     = target_year - data.YR_CAL_BASE
@@ -542,7 +558,9 @@ def get_destocked_to_ag_base(
     data: Data, target_year: int, cell_idx: np.ndarray, separate: bool = False
 ) -> dict:
     """Destocked→ag cost (NLMS, len(cell_idx), N_AG_LUS) $/cell/yr, amortised, unmasked: Destocked's own T_MAT row + water licence
-    (dryland source, irrigation setup on lm = irr) + carbon release of natural-equivalent land (the ag2ag emissions of an Unallocated-natural source)."""
+    (dryland source, irrigation setup on lm = irr) + carbon release of natural-equivalent land (the ag2ag emissions of an Unallocated-natural source).
+    See docs/FINDINGS.md, 20260701.
+    """
     yr_idx = target_year - data.YR_CAL_BASE
 
     # --- Transition cost: Destocked's OWN T_MAT row; dryland source (both target lm equal) ---
@@ -591,7 +609,9 @@ def get_destocked_to_ag(
 
 def get_transition_matrix_nonag2ag(data: Data, base_year: int, target_year: int, separate=False) -> dict:
     """{non-ag lu: {k: (NLMS, ncells_k, N_AG_LUS)}} — every non-ag→ag lever on ONE shared source map (get_base_nonag_dvar_k_cell_map);
-    EP / RP / CP-block / BECCS share the EP costs, and row_builder selects the per-source diagonal dict[k] for each lu."""
+    EP / RP / CP-block / BECCS share the EP costs, and row_builder selects the per-source diagonal dict[k] for each lu.
+    See docs/FINDINGS.md, 20260629 ('get_transition_matrix_nonag2ag').
+    """
     k_cell_map = get_base_nonag_dvar_k_cell_map(data, base_year)
     ep_to_ag   = get_env_plantings_to_ag(data, target_year, k_cell_map, separate)
     return {
@@ -616,7 +636,9 @@ def get_nonag2nonag_transition_matrix(data: Data) -> np.ndarray:
 
 def get_non_ag_ub_matrices(data: Data, base_dvar_nonag_rk, base_dvar_ag_mrj) -> np.ndarray:
     """Non-ag target upper bound (NCELLS, N_NON_AG_LUS), fractional: the base-year share of every ag / non-ag source that can reach k
-    (T_MAT finite), then no-go, the irreversible lock-in override, and the Destocked / Riparian physical caps (np.minimum)."""
+    (T_MAT finite), then no-go, the irreversible lock-in override, and the Destocked / Riparian physical caps (np.minimum).
+    See docs/FINDINGS.md, 20260601 (Riparian Plantings), 20260604, 20260623 ('blend non-ag UB').
+    """
     # 1. Transition exclusion (T_MAT), FRACTIONAL: reachable land share per non-ag target.
     t_jk = (~np.isnan(
         data.T_MAT.sel(from_lu=data.AGRICULTURAL_LANDUSES, to_lu=data.NON_AGRICULTURAL_LANDUSES).values
@@ -657,7 +679,9 @@ def get_non_ag_ub_matrices(data: Data, base_dvar_nonag_rk, base_dvar_ag_mrj) -> 
 
 def get_non_ag_lb_matrices(data: Data, base_year) -> np.ndarray:
     """Non-ag target lower bound (NCELLS, N_NON_AG_LUS): the floor-truncated base-year holding of every irreversible non-ag land
-    use (zeros at the base year / before any allocation) — the lock-in floor the solver may not reduce."""
+    use (zeros at the base year / before any allocation) — the lock-in floor the solver may not reduce.
+    See docs/FINDINGS.md, 20260601 (Riparian Plantings), 20260603 ('Barrier false infeasibility'), 20260806, 20261126 ('cuOpt's barrier slowed': near-fixed columns).
+    """
 
     if base_year == data.YR_CAL_BASE or base_year not in data.non_ag_dvars:
         return np.zeros((data.NCELLS, len(settings.NON_AG_LAND_USES))).astype(np.float32)

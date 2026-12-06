@@ -256,7 +256,9 @@ def solve_timeseries(
 def solve_year(data: Data, base_year: int, target_year: int, carry: set, checkpoint_path: Path | None) -> tuple[bool, set]:
     """One step, base_year -> target_year: build the tables, solve, store the solution, checkpoint. (solved, the row
     generation's carry for the next step). Every table, array and solver the step builds is local here, so it is freed
-    when the step returns — not kept until the next step overwrites it (about 90 GB at RES1, 2026-11-23)."""
+    when the step returns — not kept until the next step overwrites it (about 90 GB at RES1, 2026-11-23).
+    See docs/FINDINGS.md, 20261123 ('a RES1 step's work').
+    """
     print( "-------------------------------------------------", flush=True)
     print( f"Running for year {target_year}"   , flush=True)
     print( "-------------------------------------------------\n", flush=True)
@@ -355,7 +357,9 @@ def solve_year(data: Data, base_year: int, target_year: int, carry: set, checkpo
 
 def store_solution(data: Data, target_year: int, solution, obj_val: float, inputs: RowInputs) -> None:
     """Copy the accepted solution (the LUTO format, ``post_solve``) and the objective value into the Data singleton, and
-    put Production and GHG beside them — both computed from the stored dvars, every share counted."""
+    put Production and GHG beside them — both computed from the stored dvars, every share counted.
+    See docs/FINDINGS.md, 20261123 ('a RES1 step's work').
+    """
     data.add_lumap(target_year, solution.lumap)
     data.add_lmmap(target_year, solution.lmmap)
     data.add_ammaps(target_year, solution.ammaps)
@@ -493,6 +497,7 @@ def load_latest_checkpoint(
     Returns (data, resume_year); resume_year is None when starting fresh, the year of the latest solution file when
     there is one, else the year of the data file (nothing solved since it was written). Raises when there is neither a
     checkpoint nor a `data` object to fall back on.
+    See docs/FINDINGS.md, 20261123 ('the yearly checkpoint'); first design 20260530.
     """
     print(f"Checkpoint mode enabled: {checkpoint_path}", flush=True)
     data_files = sorted(f for f in checkpoint_path.iterdir() if DATA_RE.fullmatch(f.name))
@@ -531,7 +536,9 @@ def load_latest_checkpoint(
 def save_checkpoint(data: Data, checkpoint_path: Path, target_year: int) -> None:
     """Write solution_<target_year>.lz4 (what solving writes on `Data`: the attributes `data.SOLVED_STATE` names, with
     every solved year so far) and delete the older solution files: only the latest is kept. The `Data` file of the run
-    is left alone."""
+    is left alone.
+    See docs/FINDINGS.md, 20261123 ('the yearly checkpoint'); first design 20260530.
+    """
     final_path = checkpoint_path / f"solution_{target_year}.lz4"
     save_data_to_disk({name: getattr(data, name) for name in data.SOLVED_STATE}, str(final_path))
     # `match` here on purpose, unlike the fullmatch in load_latest_checkpoint: the prefix form also

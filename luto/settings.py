@@ -72,7 +72,7 @@ APPLY_DEMAND_MULTIPLIERS = True
 # multiplied by base-year production / the demand file's base-year value: demand then equals production in the base
 # year and keeps the file's growth after it. Needed while the demand file is built on the 2010 base; with it on, the
 # demand depends on everything the base-year production depends on (RESFACTOR, STUBBLE_GRAZING, the yield settings).
-# Off-land commodities keep the file's path.
+# Off-land commodities keep the file's path. Why: docs/FINDINGS.md, 20261126 ('the demand file does not fit').
 DEMAND_REANCHOR_TO_BASE_YEAR = False
 
 # Productivity trend; 
@@ -160,7 +160,8 @@ DYNAMIC_PRICE = True
 # Model parameters
 # ---------------------------------------------------------------------------- #
 
-# Optionally coarse-grain spatial domain (faster runs useful for testing). E.g. RESFACTOR 5 selects the middle cell in every 5 x 5 cell block
+# Optionally coarse-grain spatial domain (faster runs useful for testing). E.g. RESFACTOR 5: a model cell is the land-use
+# cells of a 5 x 5 block (docs/FINDINGS.md, 20261119 'coarse inputs'); its gaps to RES1: 20261120 ('a coarse run'), 20261125
 RESFACTOR = 5        # set to 1 to run at full spatial resolution, > 1 to run at reduced resolution.
 
 YR_CAL_BASE = 2010
@@ -241,6 +242,7 @@ The anchor commodity is wool (tight [1.0, 1.0]); meat must be given a wide UB be
   - soft-demand run shows sheep meat overshoots up to 2.23x by 2050 when wool demand is met
   - setting UB=2.34 (= 2.23 * 1.05 safety margin) avoids infeasibility across all years 2010-2050
 Crops are one-to-one land-use to commodity — keep at [1.0, 1.0].
+See docs/FINDINGS.md, 20260519 ('Hard vs Soft Demand Constraints').
 '''
 
 RESCALE_FACTOR = 1e3
@@ -288,6 +290,7 @@ not families here and are never relaxed: a cell cannot hold more than its area.
 Available: 'GBF2', 'GBF3_NVIS', 'GBF4_SNES', 'GBF4_ECNES', 'GBF8', 'ghg', 'water', 'demand', 'renewable',
            'ag_mgt_adoption', 'regional_adoption_ag', 'regional_adoption_nonag', 'regional_adoption_nonag_sum',
            'renewable_ceiling'
+Design of the elastic rows and the two-pass step: docs/FINDINGS.md, 20261008.
 '''
 
 ELASTIC_DROP_SHORT = False
@@ -347,6 +350,7 @@ WRITE_DEBUG_MPS = False                     # True: every year's first Gurobi mo
 WRITE_REPORT_MAX_MEM_MB = 64 * 1024         # The maximum memory (in MB) to use for writing report layers.
                                             #   Estimated based on the 0.5 GB MEM usage when RESFACTOR = 13
                                             #   (for example, for RESFACTOR = 5, the MEM usage will be 0.5 * (13/5)^2 = 3.4 GB).
+                                            #   Peak memory of the write: docs/FINDINGS.md, 20260521, 20260722.
 
 WRITE_CHUNK_SIZE = 4096                     # The processing size of each chunk during writeing process.
                                             #   E.g., layer of ~200 k cells (under chunk size of 1024) will create ~200 chunks.
@@ -381,7 +385,7 @@ LOADING_THREADS = 4
 The calls read the one large Data and return large arrays (GBs at RES1), so threads, not processes: threads share
 them, processes would have to pickle them. Measured 2026-11-19 (RES1, one step): 222 s one after another, 124 s with 4
 threads, 128 s with 8, every result identical; nothing gained past 4 (part of each call holds the GIL, and the array
-work competes for memory bandwidth). 1 = one after another.
+work competes for memory bandwidth). 1 = one after another. See docs/FINDINGS.md, 20261123 ('a RES1 step's work').
 '''
 
 # Primal feasibility tolerance — defines the solver precision granule.
@@ -395,7 +399,8 @@ OPTIMALITY_TOLERANCE = 1e-6
 ''' Dual feasibility tolerance - Gurobi default: 1e-6, Min: 1e-9, Max: 1e-2.
 How much improvement a solve may leave on the table: the objective is million AUD and a column a share (0-1), so
 1e-2 let Gurobi stop with a column still worth up to $10,000. 1e-2 until 2026-11-20; 1e-6 since: on the cached RES1
-grouped 2010 -> 2050 step, barrier unchanged (212 iterations), crossover 89 s -> 30 s, objective unchanged.'''
+grouped 2010 -> 2050 step, barrier unchanged (212 iterations), crossover 89 s -> 30 s, objective unchanged.
+See docs/FINDINGS.md, 20261120.'''
 
 BARRIER_CONVERGENCE_TOLERANCE = 1e-5
 '''
@@ -406,8 +411,8 @@ Barrier stops when the RELATIVE duality gap falls below this tolerance:
  - Dual obj: derived from dual variables — an UPPER bound on the true maximum (the model
    cannot exceed this; ideally converges down toward the primal as the gap closes).
 Range from 1e-2 (fast, loose) to 1e-8 (slow, tight; Gurobi default).
- - 20260606: relaxed from 1e-5 to 1e-3 — more constraint targets cause dual blow-up that
-   prevents the barrier from closing the gap to 1e-5; crossover polishes the result.
+ - 20260606: relaxed to 1e-3 for a while, back at 1e-5 once the real cause (a non-ag -> ag transition-cost bug) was
+   fixed (docs/FINDINGS.md, 20260606).
 '''
 
 SCALE_FLAG = 2
@@ -425,7 +430,7 @@ that 1 tripled solve time, 3 led to numerical problems.
  - 20261123: 3 is a setting to retry a failed year with, not a default. It got three RES1 solves through that fail
    with 2 (2021 twice, 2042), and took 39 % more work on a year that solves with 2 (2022: 669 against 456 barrier
    iterations, the same answer). The "numerical problems" above were on an earlier formulation. See docs/FINDINGS.md,
-   20261123.
+   20261123 ('RES1 years that fail in barrier').
 '''
 
 RETRY_PARAMS = [
@@ -455,7 +460,7 @@ Presolve:
     The default barrier attempt leaves it automatic (-1). Presolve was observed
     to introduce numerical errors that can make the homogeneous barrier declare
     false infeasibility; 0 (off) avoids that, at the cost of the barrier
-    factorising the raw, degenerate flow equalities (docs/FINDINGS.md).
+    factorising the raw, degenerate flow equalities (docs/FINDINGS.md, 20260606).
     Safe to enable for simplex (Method=0 or 1).
 
 BarHomogeneous:
@@ -465,7 +470,8 @@ BarHomogeneous:
     each); the homogeneous barrier solved the same model in 261 iterations (5.0 s an iteration against 3.4 s), and
     every year of the RES1 run 2020-2050 at the first attempt. See docs/FINDINGS.md, 20261118.
     Its known failure, recorded here earlier: in a highly degenerate problem its tau parameter can drift toward zero
-    and give a false INFEASIBLE (status 3), even with NumericFocus=3. With one attempt there is no fallback: such a
+    and give a false INFEASIBLE (status 3), even with NumericFocus=3 (docs/FINDINGS.md, 20260603 'Barrier false
+    infeasibility'). With one attempt there is no fallback: such a
     year stops (only OPTIMAL is accepted).
 
 Default sequence: ONE attempt.
@@ -596,7 +602,8 @@ NON_AG_LAND_USES_REVERSIBLE = {
 The values of the below dictionary determine whether the model is allowed to abandon non-agr.
 land uses on cells in the years after it chooses to utilise them. For example, if a cell has is using 'Environmental Plantings'
 and the corresponding value in this dictionary is False, all cells using EP must also utilise this land use in all subsequent
-years.
+years. See docs/FINDINGS.md, 20260601 (Riparian Plantings) and 20261126 ('cuOpt's barrier slowed': no arcs out of an
+irreversible source).
 
 CAUTION: Setting reversibility == True can cause infeasibility issues in timeseries runs due to not being able to meet the water constraints.
 With the net water yield limit set to say 80%, some catchments could be close to that yield then they experience some land use change to meet
@@ -660,6 +667,7 @@ EXCLUDE_RENEWABLES_IN_GBF2_MASKED_CELLS = True
 Whether to exclude renewable energy installation on cells inside the GBF2 masked layer (i.e., cells with very high biodiversity value).
  - True: The model cannot install renewable energy on GBF2-masked cells.
  - False: The model can install renewable energy on GBF2-masked cells.
+With a national GBF2 cut this can leave a state no renewable land (Tasmania at cut >= 40): docs/FINDINGS.md, 20260518.
 '''
 
 RENEWABLE_GBF2_CUT_WIND = 20
@@ -936,6 +944,8 @@ Any level but 'off' adds two GHG rows in the years the target series bind: agric
 LULUCF, each against its own series in input/Nick_build/ghg_targets/ (NIR 2024 history, DCCEEW 2025 baseline projections,
 built outside LUTO). In the other years the series are benchmarks, reported in
 GHG_emissions_split_<yr>.csv but not imposed. 'off' adds no GHG row.
+The GHG rows are what fails the barrier on hard RES1 years, CPU and GPU: docs/FINDINGS.md, 20261123 ('RES1 years that
+fail in barrier'), 20261204.
 
 Historical `GHG_EMISSIONS_LIMITS` options (targets from the retired GHG_targets.xlsx):
 - (deprecated) Assuming agriculture is responsible to sequester 100% of the carbon emissions
@@ -981,6 +991,7 @@ USE_GHG_SCOPE_1 = True
 Controls whether the solver uses only scope 1 (direct, on-farm) GHG emissions — as defined
 by the Australian NGGI (National Greenhouse Gas Inventory) — or the full profile that also
 includes scope 2 electricity and scope 3 indirect emissions (fertiliser/pesticide production).
+See docs/FINDINGS.md, 20260619 (the missing scope-1 filter).
 
 Rationale (Sanson, van Schoten et al., 2025):
   AusTIMES agriculture sector scope 1 baseline (2022, excl. off-land): ~81.3 MtCO2e
@@ -1041,6 +1052,7 @@ CROP_GHG_INVENTORY_FIELD_NAMES = ['CO2E_KG_HA_RESIDUES', 'CO2E_KG_HA_BURNING', '
 
 # Water use yield and parameters *******************************
 WATER_LIMITS = 'on'                     # 'on' or 'off'. 'off' will turn off water net yield limit constraints in the solver.
+                                        #   A row with a negative limit can stall the barrier: docs/FINDINGS.md, 20261127.
 WATER_CLIMATE_CHANGE_IMPACT = 'on'      # 'on' or 'off'. 'off' will turn off climate change impact on water yields.
 '''
     When 'on', model will consider water yield change driven by climate change.
@@ -1088,7 +1100,7 @@ WATER_STRESS = 0.6
 '''
     Aqueduct limit catchments, 0.6 means the water yield in a region must be >= 60% of the historical water yield.
     The safe and just Earth system boundaries suggests a water stress of. We tried but it would lead to infeasibility
-    issues in the model.
+    issues in the model (0.7 and 0.8 infeasible from 2020: docs/FINDINGS.md, 20260602).
 
     There are two notes for calculating the water yield targets at watershed regions level:
      - The domestic/industrial water use is subtracted from total available water when computing
@@ -1154,6 +1166,7 @@ to identify the priority degraded areas that should be conserved to achieve the 
 
 If set to 0, no cells will be considered as priority degraded areas, equal to not setting any GBF2 target.
 If set to 100, all cells will be considered as priority degraded areas, equal to setting GBF2 target covering the whole LUTO study area.
+The cut is national, so it can exclude whole states: docs/FINDINGS.md, 20260518.
 '''
 
 
@@ -1327,7 +1340,7 @@ plain list of region names is also accepted there. In AUSTRALIA region mode key 
 GBF3_NVIS_MIN_AREA_HA = 100
 '''
 Drop every (region, group) whose IN_LUTO_HA (restorable habitat inside the LUTO study area) is below this
-many hectares: a constraint with LHS ≈ 0 is structurally infeasible. Applies in every mode and region mode.
+many hectares: a constraint with LHS ≈ 0 is structurally infeasible (docs/FINDINGS.md, 20260502). Applies in every mode and region mode.
 '''
 
 
@@ -1404,7 +1417,7 @@ under GBF4_TARGET_SNES = 'SPECIFIED', the values are each region's uniform level
 The preset / CSV_DEFINED modes use only the keys, so a plain list of names is also accepted there.
 AUSTRALIA mode: {'AUSTRALIA': {...}}.
 '''
-GBF4_SNES_MIN_AREA_HA = 100     # drop (region, species) pairs with IN_LUTO_HA below this (LHS ≈ 0 → infeasible)
+GBF4_SNES_MIN_AREA_HA = 100     # drop (region, species) pairs with IN_LUTO_HA below this (LHS ≈ 0 → infeasible; docs/FINDINGS.md, 20260502)
 
 GBF4_ECNES_REGION_MODE      = 'AUSTRALIA'                   # 'AUSTRALIA' or 'NRM'
 GBF4_ECNES_SEL_REGION_TARGETS = {
@@ -1420,7 +1433,7 @@ under GBF4_TARGET_ECNES = 'SPECIFIED', the values are each region's uniform leve
 The preset / CSV_DEFINED modes use only the keys, so a plain list of names is also accepted there.
 AUSTRALIA mode: {'AUSTRALIA': {...}}.
 '''
-GBF4_ECNES_MIN_AREA_HA = 100    # drop (region, community) pairs with IN_LUTO_HA below this (LHS ≈ 0 → infeasible)
+GBF4_ECNES_MIN_AREA_HA = 100    # drop (region, community) pairs with IN_LUTO_HA below this (LHS ≈ 0 → infeasible; docs/FINDINGS.md, 20260502)
 
 
 
@@ -1459,6 +1472,7 @@ re-solves with those dropped and every other row hard (step.solve_step — one d
 hard family's target proven unattainable stops the year (BOUND_PROP_ON_IMPOSSIBLE). A family whose open rows would
 take at most ROWGEN_EAGER_MAX_ENTRIES entries goes in whole in round 0 (one solve, as built up front); GBF8 (all ~10.6 k
 species are ~5 × 10⁹ entries at RES5) is batched. Per year: out_<year>/rowgen_<year>.csv and rowgen_rounds_<year>.csv.
+Design: docs/FINDINGS.md, 20261008.
 '''
 ROWGEN_EAGER_MAX_ENTRIES = 1e8      # a family whose open rows fit in this many entries is added whole in round 0
 ROWGEN_BATCH_MIN = 20               # a lazy family's rows added per round: ROWGEN_BATCH_SHARE of its targets short,
@@ -1479,6 +1493,7 @@ mapped back to every cell before it is stored, and is feasible for the full mode
 key; with them the model is 4 % larger, not yet solved). It saves the solve only: the full tables are
 still built. Not with BIO_ROW_GENERATION or ELASTIC_FAMILIES; needs crossover (RETRY_PARAMS); with GBF8 targets the
 species footprints leave little of the grouping. Per year: out_<year>/grouping_<year>.csv and grouping_rows_<year>.csv.
+See docs/FINDINGS.md, 20261118.
 '''
 CELL_GROUPING_SVD_DIMS = 16         # the SVD directions a cell's coefficients are compared on
 CELL_GROUPING_TOLERANCE = 1.0       # the bin width on each direction, in the scaled signature's own units: ONE value for every run
@@ -1495,7 +1510,8 @@ are.
 Why: a grouped column sums its blob's cells, so one grouped row can hold coefficients from 3e-7 to 4e5 (RES1).
 
 No small coefficient is dropped anywhere since 2026-11-23: SOLVER_COEFF_MIN (1e-4, every row and the objective) and
-CELL_GROUPING_DROP_REL (1e-6 of a grouped row's largest entry) were retired (docs/FINDINGS.md, 20261123).
+CELL_GROUPING_DROP_REL (1e-6 of a grouped row's largest entry) were retired (docs/FINDINGS.md, 20261123 'RES1 years
+that fail in barrier').
 '''
 
 
@@ -1518,6 +1534,7 @@ ROUND_DECIMALS = 6
 # arcs of its own (RES1 2025: 1.7x the columns of 2020). None = off: the solution is stored as solved.
 # Needed only for a solve WITHOUT crossover: with crossover (the default RETRY_PARAMS) the solution is a vertex and leaves
 # almost none (RES5, 2050: 144 of 331,410 ag shares at or below 1e-4), so leave it at None. Set 1e-4 for a barrier-only run.
+# See docs/FINDINGS.md, 20261030 ('barrier specks') and 20261124 (a 1 % floor on a crossover solution).
 SOLUTION_SHARE_FLOOR = None
 
 

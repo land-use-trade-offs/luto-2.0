@@ -74,7 +74,9 @@ def clamp_dvar_bound(arr: np.ndarray, lo, hi, name: str) -> np.ndarray:
     """Return clip(arr, lo, hi) as float32, REPORTING entries changed beyond the ROUND_DECIMALS
     noise threshold. `lo`/`hi` may be scalars or same-shape arrays. Shared by the dvar bound/base
     builders in solvers/col_builder.py and the ag/non-ag transition lb builders — all dvar-bound
-    cleaning goes through here, explicitly and logged, rather than silently min/max'd."""
+    cleaning goes through here, explicitly and logged, rather than silently min/max'd.
+    See docs/FINDINGS.md, 20260706.
+    """
     out = np.clip(arr, lo, hi).astype(np.float32)
     thr = 10 ** (-settings.ROUND_DECIMALS)
     chg = np.abs(out - arr) > thr
@@ -123,6 +125,7 @@ def get_ag_to_ag_water_delta_matrix(data, from_m, from_j, cells, w_mrj, yr_idx) 
     target (to_m, to_j) on `cells` — (target req - source req) × licence price, plus the dry↔irr
     irrigation setup/teardown. Returns (NLMS, len(cells), N_AG_LUS), RAW (un-amortised) upfront cost —
     the caller amortises explicitly (see transitions.py).
+    See docs/FINDINGS.md, 20260625 ('ag→ag exact').
     """
     yr_cal   = data.YR_CAL_BASE + yr_idx
     area     = data.REAL_AREA.sel(cell=cells).values

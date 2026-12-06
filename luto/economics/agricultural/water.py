@@ -51,6 +51,7 @@ def get_wreq_matrices(data, yr_idx) -> np.ndarray:
     calls this once per source, so caching keeps it a single compute per step. maxsize=1 because a new
     yr_idx means the simulation has advanced a year and the previous year's matrix is useless (evicted).
     All callers read the result (slice / multiply / .astype-copy) and MUST NOT mutate it in place.
+    See docs/FINDINGS.md, 20260702.
     """
 
     # Stack water requirements data

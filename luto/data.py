@@ -51,7 +51,9 @@ class SparseYears(MutableMapping):
     scipy `coo_array`, `store[year]` gives the dense array (or the dict of dense arrays) back, equal to what was
     stored. A solution is almost all zeros (a cell holds one or two land uses of 28): dense, a RES1 year costs about
     8 GB (one (lm, cell, lu) float32 array for the ag land uses and one per ag-management option) and stayed in memory
-    to the end of the run. Every reader gets a fresh dense array: a change made to it in place is not kept."""
+    to the end of the run. Every reader gets a fresh dense array: a change made to it in place is not kept.
+    See docs/FINDINGS.md, 20261123 ('every solved year stayed in Data').
+    """
 
     def __init__(self):
         self._years = {}
@@ -1048,7 +1050,7 @@ class Data:
         # x_mrj: where land use j is allowed under lm, per full-res cell. EXCLUDE says whether a model cell may take
         # (lm, lu) at all; EXCLUDE_FRAC how much of it may: the share of the block's land-use cells (LUMASK, the cells
         # RESFACTOR 1 models) that are eligible, which caps the cell's ag upper bound (col_builder.get_trans_ub_ag_mrj).
-        # At RESFACTOR 1 a cell is eligible or not, so the share is EXCLUDE itself.
+        # At RESFACTOR 1 a cell is eligible or not, so the share is EXCLUDE itself. See docs/FINDINGS.md, 20261125.
         x_mrj_file = {2010: "x_mrj.nc", 2021: "Nick_build/eligibility/x_mrj.nc"}[settings.YR_CAL_BASE]
         x_mrj_full = xr.load_dataarray(Path(settings.INPUT_DIR) / x_mrj_file)                                       # (lm, cell, lu) over the FULL-RES cells, no cell coordinate
         if settings.RESFACTOR == 1:
@@ -1505,7 +1507,7 @@ class Data:
         # TEMPORARY, for the 2020-21 base (PR #239; docs/FUTURES.md, 20261126): the demand file is built on the 2010
         # base, so its 2021 level does not match what the 2020-21 inputs produce. Each on-land commodity's path is
         # multiplied by base-year production / the file's base-year demand: the level comes from the base-year map, the
-        # growth from the file.
+        # growth from the file. Why: docs/FINDINGS.md, 20261126 ('the demand file does not fit').
         if settings.DEMAND_REANCHOR_TO_BASE_YEAR:
             base_year_production = xr.DataArray(
                 self.BASE_YR_production_t, dims=['Commodity'], coords={'Commodity': self.COMMODITIES}
@@ -1990,6 +1992,7 @@ class Data:
         Returns:
             DataFrame with columns including 'region', 'group',
             'TARGET_LEVEL_2030', 'TARGET_LEVEL_2050', 'TARGET_LEVEL_2100'.
+        See docs/FINDINGS.md, 20260522, 20260502.
         """
         # Step 1: check GBF3_NVIS_TARGET
         if settings.GBF3_NVIS_TARGET == 'off':
@@ -2221,7 +2224,9 @@ class Data:
     def block_sum(self, arr: np.ndarray) -> np.ndarray:
         """Sum a full-res 1D array (len = the full-res land cells) over the land-use cells of each model cell's block
         (the cells RES1 models): float64, one value per model cell (len = NCELLS). Other cells, and cells in no
-        modelled block, are left out; a NaN cell adds nothing."""
+        modelled block, are left out; a NaN cell adds nothing.
+        See docs/FINDINGS.md, 20261119 ('coarse inputs'), 20261120 ('a coarse run').
+        """
         in_block = (self.FULL2RES_IDX_MAP >= 0) & self.LUMASK
         weights = np.asarray(arr, dtype=np.float64)[in_block]
         return np.bincount(
@@ -2245,6 +2250,7 @@ class Data:
 
         Everything passed in is averaged: the caller loops over a Dataset's variables, casts an integer quantity to
         float, and reads a code or a flag at the centre cell instead.
+        See docs/FINDINGS.md, 20261119 ('coarse inputs'), 20261120 ('a coarse run').
         '''
         resfactor = round(self.RESMULT ** 0.5)    # this Data's resolution: a worker process may hold another settings.RESFACTOR
         cache_path = Path(settings.INPUT_DIR) / '_cache' / f'cache_{Path(cache_name).stem}_RES{resfactor}.nc'
@@ -2278,6 +2284,7 @@ class Data:
         per ha or per head gives the block's rate; a share per cell (a land use, eligibility, a habitat layer, existing
         renewables, the GBF2 priority area) gives the share of the block's land-use cells, so x REAL_AREA (their summed
         area) it is the block's own area.
+        See docs/FINDINGS.md, 20261119 ('coarse inputs'), 20261120 ('a coarse run').
         '''
         arr = np.asarray(arr, dtype=np.float64)
         total = self.block_sum(arr)
@@ -2467,6 +2474,7 @@ class Data:
 
         Returns:
             xr.DataArray: the price multiplier of every commodity, over Commodity (1 everywhere when DYNAMIC_PRICE is off).
+        See docs/FINDINGS.md, 20261123 ('a RES1 step's work').
         '''
 
         # Return cached result if available for this year
@@ -2588,6 +2596,7 @@ class Data:
         NRM mode:       presence='LIKELY', region=NRM region name
         Set include_all=True to return all NRM/STATE rows for writing/reporting.
         Dict targets are applied inside this function so all call sites stay consistent.
+        See docs/FINDINGS.md, 20260522, 20260502.
         """
         snes_df = (
             pd.read_csv(settings.INPUT_DIR + '/BIODIVERSITY_GBF4_TARGET_SNES.csv', low_memory=False)
@@ -2659,6 +2668,7 @@ class Data:
         NRM mode:       presence='LIKELY', region=NRM region name
         Set include_all=True to return all rows for writing/reporting.
         Dict targets are applied inside this function so all call sites stay consistent.
+        See docs/FINDINGS.md, 20260522, 20260502.
         """
         ecnes_df = (
             pd.read_csv(settings.INPUT_DIR + '/BIODIVERSITY_GBF4_TARGET_ECNES.csv')

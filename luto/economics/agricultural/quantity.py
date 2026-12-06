@@ -79,6 +79,7 @@ def get_ccimpact(data, lu, lm, yr_idx):
 
     Returns
     - The climate change impact multiplier at the specified year index.
+    See docs/FINDINGS.md, 20261123 ('a RES1 step's work').
     """
     def _get_ccimpact():
         # Check if land-use exists in CLIMATE_CHANGE_IMPACT (e.g., dryland Pears/Rice do not occur), if not return ones

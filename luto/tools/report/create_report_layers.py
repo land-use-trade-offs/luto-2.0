@@ -489,6 +489,7 @@ def write_paged_index(combo_attrs: dict, dim_names: list, manifest: dict,
           pageSize: 20,
           paged:    true
         }
+    See docs/FINDINGS.md, 20260529 ('Report layer pipeline').
     """
     base_name = Path(prefix).name
     Path(prefix).parent.mkdir(parents=True, exist_ok=True)
@@ -554,6 +555,7 @@ def get_map2json_paged(
                     "Species A": {2020: {cells_b64, intOrFloat, min_max, raw_min_max}, ...},
                     "Species B": {...},
                   }
+    See docs/FINDINGS.md, 20260529 ('Report layer pipeline').
     """
     if not chunks_dirs:
         return

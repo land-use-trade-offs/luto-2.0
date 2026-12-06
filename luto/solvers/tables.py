@@ -58,7 +58,9 @@ def relax(tables: Tables, idx) -> Tables:
     penalty — ``slack_col`` the one that lowers it, ``slack_col_up`` the one that raises it — so a demand that cannot be
     met in either direction shows up in the diagnosis. The structural rows (node balance, source cap, ag-mgt link) are
     never relaxed: a cell cannot hold more than its area. The ONE mechanism for every row that may fall short, built up
-    front (settings.ELASTIC_FAMILIES) or generated."""
+    front (settings.ELASTIC_FAMILIES) or generated.
+    See docs/FINDINGS.md, 20261008.
+    """
     row_matrix, rows, cols, obj = tables
     idx = np.asarray(idx, dtype=np.int64)
     idx = idx[(rows['slack_col'].values[idx] < 0) & rows['active'].values[idx]]   # not twice, not a dropped row
