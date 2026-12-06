@@ -93,7 +93,7 @@ def get_cols(data: Data, base_year: int) -> tuple[xr.Dataset, ColSupport]:
     The masks are full-size, like the bounds (water x NCELLS x LUs for ag, NCELLS x LUs for non-ag), and are False where there is no column.
     """
     feasible_ag_mrj         = trans_ub_ag_mrj > 0                                               # which ag (m, j) a cell may hold: reachable from a source here, or already held (the ub is raised to the base)
-    feasible_nonag_rk       = trans_ub_nonag_rk > 0                                             # which non-ag k a cell may hold: every feasible entry, enabled land use or not
+    feasible_nonag_rk       = trans_ub_nonag_rk > 0                                             # which non-ag k a cell may hold (a disabled land use none: its ub is 0)
 
     # ── 5. the arcs: each source's own upper bound, above zero, on its own cells ──
     """
@@ -117,7 +117,7 @@ def get_cols(data: Data, base_year: int) -> tuple[xr.Dataset, ColSupport]:
     Each "_cols" holds the attribute arrays of its block's columns (from_m, from_j, lb, ub, ...), which are used to create the Gurobi variable vector.
     """
     valid_ag_mrj,   ag_cols      = ag_space(feasible_ag_mrj, trans_ub_ag_mrj, dvar_base_ag_mrj)
-    valid_nonag_rk, nonag_cols   = nonag_space(data, feasible_nonag_rk, trans_lb_nonag_rk, trans_ub_nonag_rk, dvar_base_nonag_rk)
+    valid_nonag_rk, nonag_cols   = nonag_space(feasible_nonag_rk, trans_lb_nonag_rk, trans_ub_nonag_rk, dvar_base_nonag_rk)
     am_cols                      = am_space(data, feasible_ag_mrj, mask_gbf2_solar, mask_gbf2_wind, trans_lb_ag_man_mrj)
 
     ag2ag_cols                   = ag2ag_space(valid_ag2ag, trans_source_ag)              # each source carries its own cells: local_r -> the global cell
@@ -216,7 +216,10 @@ def get_trans_ub_ag_mrj(data: Data, base_year: int) -> np.ndarray:
     return tools.clamp_dvar_bound(ub, tools.get_base_held(data.ag_dvars[base_year]), np.inf, 'Ag ub raised to base')
 
 def get_trans_ub_nonag_rk(data: Data, base_year: int) -> np.ndarray:
-    """Non-ag target upper bound, raised to the base so a cell can always keep its base land use."""
+    """Non-ag target upper bound, raised to the base so a cell can always keep its base land use.
+
+    See docs/FINDINGS.md, 20261030 ('barrier specks'), 20261204 section 10 (fixed columns).
+    """
     print('Getting non-agricultural target upper bounds...', flush=True)
     base_nonag_rk = get_base_nonag_rk(data, base_year)
     # the reach is read off the base as held (as the ag ub's is): a share at or below the noise floor is no source,
@@ -226,7 +229,15 @@ def get_trans_ub_nonag_rk(data: Data, base_year: int) -> np.ndarray:
         base_dvar_nonag_rk=tools.get_base_held(base_nonag_rk),
         base_dvar_ag_mrj=tools.get_base_held(data.ag_dvars[base_year]),
     )
-    return tools.clamp_dvar_bound(ub, tools.get_base_held(base_nonag_rk), np.inf, 'NonAg ub raised to base')
+    ub = tools.clamp_dvar_bound(ub, tools.get_base_held(base_nonag_rk), np.inf, 'NonAg ub raised to base')
+    # a disabled land use: ub 0, so no column (a fixed column stalls cuOpt's barrier; FINDINGS 20261204 §10); held in the base = error
+    disabled = ~np.array([settings.NON_AG_LAND_USES[lu_name] for lu_name in data.NON_AGRICULTURAL_LANDUSES], dtype=bool)
+    held = tools.get_base_held(base_nonag_rk)[:, disabled] > 0
+    if held.any():
+        raise ValueError(f'disabled non-ag land uses held in {base_year}: '
+                         f'{[lu for lu, on in zip(np.array(data.NON_AGRICULTURAL_LANDUSES)[disabled], held.any(axis=0)) if on]}')
+    ub[:, disabled] = 0
+    return ub
 
 def get_trans_lb_nonag_rk(data: Data, base_year: int) -> np.ndarray:
     """Non-ag target lower bound, clamped to [0, base]."""
@@ -291,20 +302,18 @@ def ag_space(feasible_ag_mrj: np.ndarray, trans_ub_ag_mrj: np.ndarray, dvar_base
     return valid, cols
 
 
-def nonag_space(data: Data, feasible_nonag_rk: np.ndarray, trans_lb_nonag_rk: np.ndarray, trans_ub_nonag_rk: np.ndarray, dvar_base_nonag_rk: np.ndarray) -> tuple[np.ndarray, dict]:
+def nonag_space(feasible_nonag_rk: np.ndarray, trans_lb_nonag_rk: np.ndarray, trans_ub_nonag_rk: np.ndarray, dvar_base_nonag_rk: np.ndarray) -> tuple[np.ndarray, dict]:
     """The non-ag columns: the mask (cell, nonag_lu) the block is enumerated from — the layout of every non-ag input, so ``x_rk[mask]`` is the block's vector — and the block's columns — its land use, cell, lb, ub and base — in (cell, lu) order."""
     valid = feasible_nonag_rk
-    enabled = np.array([settings.NON_AG_LAND_USES[lu_name] for lu_name in data.NON_AGRICULTURAL_LANDUSES], dtype=bool)
 
-    # the column (gp.Var) view: where the non-ag land use is feasible, in the inputs' own order; a DISABLED land use's
-    # column is fixed at zero — it exists so its node balance and source cap read the table like every other entry
+    # the column (gp.Var) view: where the non-ag land use is feasible, in the inputs' own order (a disabled land use is
+    # never feasible: its ub is 0, get_trans_ub_nonag_rk)
     r, k = np.nonzero(valid)                                                     # the block's columns: mask order = column order
-    open_ = enabled[k]
     cols = dict(
         k=k,
         cell=r,
-        lb=np.where(open_, trans_lb_nonag_rk[r, k], np.float32(0.0)),             # attribute: the transition lower bound
-        ub=np.where(open_, trans_ub_nonag_rk[r, k], np.float32(0.0)),             # attribute: the transition upper bound
+        lb=trans_lb_nonag_rk[r, k],                                                # attribute: the transition lower bound
+        ub=trans_ub_nonag_rk[r, k],                                                # attribute: the transition upper bound
         base=dvar_base_nonag_rk[r, k]                                              # attribute: the node-balance constant (X = base + flow-in - flow-out)
     )
     return valid, cols
@@ -346,8 +355,12 @@ def am_space(data: Data, feasible_ag_mrj: np.ndarray, mask_gbf2_solar: np.ndarra
         if base_am is not None:
             ub_smr[slot] = base_am[am][:, :, j]
             lb_smr[slot] = np.minimum(lb_smr[slot], ub_smr[slot])                     # never above the ub
-        # assign the slot's column existence
-        valid[slot] = slot_valid
+        # a column where the host exists and the ub is above 0 (a fixed column stalls cuOpt's barrier; FINDINGS 20261204 §10)
+        closed = slot_valid & (ub_smr[slot] <= 0)
+        if (lb_smr[slot][closed] > 0).any():
+            raise ValueError(f'{am} on land use {j}: {int((lb_smr[slot][closed] > 0).sum()):,} entries lock in adoption '
+                             f'(lb > 0) where the ub is 0')
+        valid[slot] = slot_valid & ~closed
 
     j_of_slot      = np.array([j for _, j in slots], dtype=np.int32)                   # the land-use code of each (am, lu) slot
     am_idx_of_slot = np.array([data.AGMAN2IDX[option] for option, lu_codes in data.AGMAN2LU.items() for _ in lu_codes], dtype=np.int32)  # the slot's option, as its fixed index (its position in settings.AG_MANAGEMENTS)

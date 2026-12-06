@@ -345,8 +345,7 @@ def report_row_bounds(rows: xr.Dataset, bounds: xr.Dataset, target_year: int, ou
               f"[{lo[r] * scale:,.6g}, {hi[r] * scale:,.6g}] over the box)")
 
     # ── bound_report_<year>.csv: every redundant and impossible row, and the tight rows of the families with a physical
-    #    unit — a structural row that pins its columns at a bound (a disabled land use's inflow guard, an adoption
-    #    limit of 0) is tight by construction: counted above, not listed ──
+    #    unit — a structural row that pins its columns at a bound (an adoption limit of 0) is tight by construction: counted above, not listed ──
     policy = np.isin(family, list(UNIT))                                                   # the families with a physical unit
     listed = np.flatnonzero((status == REDUNDANT) | (status == IMPOSSIBLE) | (status_implied == IMPOSSIBLE)
                             | (((status == TIGHT) | (status_implied == TIGHT)) & policy))

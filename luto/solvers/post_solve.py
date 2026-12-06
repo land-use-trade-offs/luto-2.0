@@ -77,7 +77,7 @@ def post_solve(x: np.ndarray, cols: xr.Dataset, col_support: ColSupport, inputs:
     X_dry_sol_rj[cell[ag][is_dry],  j[ag][is_dry]]  = x[ag][is_dry]
     X_irr_sol_rj[cell[ag][~is_dry], j[ag][~is_dry]] = x[ag][~is_dry]
 
-    # non-agricultural (a disabled land use's columns are fixed at zero)
+    # non-agricultural (a disabled land use has no column: it stays at zero)
     nonag = block == 'nonag'
     non_ag_X_sol_rk[cell[nonag], k[nonag]] = x[nonag]
 
