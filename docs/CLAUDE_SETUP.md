@@ -81,7 +81,7 @@ python luto/tools/create_task_runs/create_grid_search_tasks.py
 
 ### Environmental Constraints
 Every constraint is hard by default: there are no soft / penalised options; the one exception is opt-in — `ELASTIC_FAMILIES` (default `[]`; `docs/FINDINGS.md`, 20261008) gives each row of the listed families a shortfall column at `ELASTIC_PENALTY` AUD per target missed in full (`tables.relax`, a pure function on the tables — the one mechanism for an up-front row and for one `rowgen` generates; the column carries the amount missed in the row's own units, |rhs| · s at coefficient ±1 with the penalty / |rhs| — `tables.slack_unit`, every reader divides by it — so the scaled rhs stays out of the matrix), the rows that fall short listed in `out_<year>/shortfall_<year>.csv`.
-- `GHG_EMISSIONS_LIMITS`: Greenhouse gas targets ('off', 'low', 'high'); the GHG rows are what fails the barrier on hard RES1 years, CPU and GPU (`docs/FINDINGS.md`, 20261123 'RES1 years that fail in barrier', 20261204)
+- `GHG_EMISSIONS_LIMITS`: Greenhouse gas targets ('off', 'low', 'high'); the GHG rows are what fails the barrier on hard RES1 years, CPU and GPU (`docs/FINDINGS.md`, 20261123 'RES1 years that fail in barrier', 20261204, 20261205, 20261206, 20261207)
 - `WATER_LIMITS`: Water yield constraints ('on' or 'off'); a row with a negative limit can stall the barrier (`docs/FINDINGS.md`, 20261127)
 - `WATER_CLIMATE_CHANGE_IMPACT`: Apply climate change to water yields ('on' or 'off')
 - `WATER_STRESS`: Historical yield requirement fraction (default: 0.6 = 60%; 0.7 and 0.8 were infeasible from 2020: `docs/FINDINGS.md`, 20260602)

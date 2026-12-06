@@ -5,6 +5,713 @@ Entries are in **descending date order** (newest first).
 
 ---
 
+## 20261207 — the GPU route is cuOpt 26.10.1 alone, in two steps, then Gurobi's crossover; no year has failed both steps
+
+### TL;DR
+
+- **The route (replaces the 20261206 route; no 26.8.0):** (1) cuOpt 26.10.1, barrier, PSLP presolve, the model
+  unsplit, iteration limit 2,000; (2) only when (1) is not Optimal: the GHG row written as 16,384 pieces (exact) and
+  `CUOPT_ORDERING = 1` (AMD), iteration limit 1,200; then (3) Gurobi's crossover from cuOpt's point
+  (`LPWarmStart 2`, primal and dual start) to a vertex on the model as built.
+- **Every year run so far ends Optimal at step 1 or step 2.** Six years were not Optimal at step 1; step 2 solves
+  every one (table below). The three runaways are all GHG_low_BIO_off_CUT_50 (2048–2050). One year needed 1,380 iterations at step 1 (GHG_high_BIO_high_CUT_50_SSP126 2041): the
+  former limit of 1,200 would have failed it. Step 1 fails in two ways: a *runaway* (the dual objective diverges, the
+  complementarity climbs back toward 1; more iterations never help) and a *slow tail* (the objective is converged to
+  ~1e-5 within a few hundred iterations, but complementarity or the dual residual stays above cuOpt's fixed 1e-8
+  threshold for Optimal to the iteration limit).
+- **Nothing else stops the runaway or the slow tail on 26.10.1.** `CUOPT_ORDERING = 1`, `CUOPT_DUALIZE = 1` and
+  `CUOPT_BARRIER_DUAL_INITIAL_POINT = 1` on the unsplit model all run away too; so does the model without PSLP. A
+  looser relative gap (1e-4) does not end the slow tail: Optimal needs complementarity < 1e-8 whatever the gap.
+- **A point at the iteration limit is not usable.** With PSLP in the solve, cuOpt returns it without a correct
+  postsolve: on the model as built its rows were off by 7,481 and its objective by −15,918 (GHG_low_BIO_high_CUT_10
+  2048). Only an Optimal point is pushed.
+- **The crossover stays Gurobi's.** cuOpt 26.10.1's own crossover runs ~43–52 s per 1,000 dual pushes on a RES1 GHG
+  year that needs 3.67 M of them (~42–44 h; no faster than 26.8.0). Gurobi's push from cuOpt's Optimal point takes
+  2–6 min.
+- **Step 2 must presolve in a separate stage.** Solved as one cuOpt call with PSLP inside, the pieces model ends
+  "Optimal" at a point whose piece-row residuals add up in the GHG row: 2.7 (scaled) on GHG_low_BIO_high_CUT_10
+  2048, where Gurobi's push still reached the right vertex, but 160 on GHG_low_BIO_off_CUT_50 2050, whose objective
+  then reads 24,361.83 against the true 16,103.75 and from which Gurobi's push turns into an hour of simplex. In two
+  stages — PSLP alone first, then cuOpt's barrier on the presolved model with presolve off — the same years end with
+  rows 1e-8 … 5e-7 on the presolved model and the objectives of the table below.
+
+### 1. Step 1 not Optimal, and step 2
+
+| year (RES1, GHG row binding) | step 1 (26.10.1 unsplit, ≤ 2,000 it) | step 2 (16,384 pieces + AMD, ≤ 1,200 it) |
+|---|---|---|
+| GHG_low_BIO_high_CUT_10 2048 | slow tail (gap 5e-5, compl 1.2e-7 flat from it ~1,100) | Optimal 689 it (A100), 696 it (L40S); full objective 23,138.86 |
+| GHG_low_BIO_off_CUT_50 2048 | runaway | Optimal 443 it, rows 9.6e-9; full 20,177.64 |
+| GHG_low_BIO_off_CUT_50 2049 | runaway (26.8.0 solves it unsplit in 722 it) | Optimal 885 it |
+| GHG_low_BIO_off_CUT_50 2050 | runaway | Optimal 720 it, 2,761 s, rows 1.3e-8; full 16,103.75 (the CPU barrier's point, 0.119 outside a bound: 16,100.71) |
+| GHG_high_BIO_high_CUT_30 2025 | slow tail (gap 5.5e-6, compl 2.5e-8) | Optimal 679 it, 1,423 s |
+| GHG_high_BIO_high_CUT_50_SSP585 2044 | slow tail (dual residual 1.5–2.9e-8 from it 686) | Optimal 618 it, 1,546 s, rows 3.5e-9; full −46,435.01 |
+
+In step 2 the presolve is short (1–1.5 min against 10–30 min unsplit) and the barrier longer (25–46 min on these
+years; PSLP runs as a separate first stage). With PSLP inside cuOpt's own solve the pieces model ends sooner (CUT_10
+2048: 343 iterations, 387 s; CUT_50 2050: 261 iterations, 184 s) but at a point that misses the GHG row (above).
+
+### 2. The whole route, timed (L40S, Gurobi push on 16 threads)
+
+| year | cuOpt | its point on the model as built | Gurobi push | vertex |
+|---|---|---|---|---|
+| GHG_low_BIO_high_CUT_10 2040 (step 1) | Optimal 420 it, 1,046 s (PSLP 573 s) | rows 7.8e-8, bounds 4.6e-7 | 134 s (crossover 57 s, 8 simplex iterations after the uncrush) | Optimal, 27,300.31 (+3.53 from cuOpt, 1.3e-4); rows 7.8e-8 |
+| GHG_low_BIO_high_CUT_10 2048 (step 2, PSLP inside cuOpt) | Optimal 343 it, 387 s (PSLP 43 s) | rows 2.73 (the GHG row), bounds 4e-7 | 321 s (crossover 253 s, 2 simplex iterations after the uncrush) | Optimal, 23,140.33; rows 1.6e-7 |
+| GHG_low_BIO_off_CUT_50 2050 (step 2, PSLP inside cuOpt) | "Optimal" 261 it, 184 s | rows 159.85 (the GHG row); objective 24,361.83 | over 56 min of simplex, not finished at the 1 h limit | — |
+
+The step-2 vertex lies between step 1's stalled primal (23,139.67) and dual (23,141.51) values, both in the full
+model's unit.
+
+### 3. Objectives against the runs' own solves
+
+In the full model's unit the GPU solves of the rebuilt years sit below the runs' own values: by 0.8–1.2 % (GHG_high_BIO_off_CUT_50 2026: 26,603.82
+against 26,925.13), by 900–1,300 in SSP126 2040 and 2041: the rebuilt models drop the arcs of pinned sources
+and start from the retest state. The 2028 drop to near zero or below (GHG_high_BIO_off_CUT_50 2028: 1,542.80;
+SSP585: −22,448.20 against the runs' −22,623) is real: every GHG_high run that pays establishment costs at once dips
+in 2028 in its own solves (BIO_high_CUT_10 27,226 → 1,260 → 24,731), the AMORT runs do not (40,594 → 40,879 → 42,897).
+
+### 4. The CPU side
+
+Gurobi's barrier without crossover takes 25 min to over 2 h on the same years where it succeeds; ten years fail
+both ScaleFlag 2 and 3. A rerun of a year whose barrier stopped on its own (Numerical trouble, sub-optimal, rows
+over the cut) with twice the threads repeats it to the digit (BIO_high_CUT_50_DP_on 2050: 333 iterations, the same
+objective), so a longer CPU rerun only helps a year that hit the time limit.
+
+## 20261206 — cuOpt 26.10.1 solves unsplit the GHG-row years 26.08 fails at iteration 1; it loses some years 26.08 solves, so the route is 26.10.1 → 26.08 → pieces
+
+### TL;DR
+
+- **The wide-row failure of 20261205 is the cuOpt version.** On the same presolved model, cuOpt 26.8.0 ends
+  `NumericalError` ("Search direction computation failed") at barrier iteration 0–1 and cuOpt 26.10.1 is Optimal
+  unsplit — on the L40S (cu13) and on an A100 40 GB (cu12) alike. Ten RES1 years of Xinhao's runs, each one model
+  given to both versions (below). 26.10.1 needs no split of the GHG row.
+- **26.10.1 is not better everywhere.** One year (GHG_low_BIO_off_CUT_50 2049) that 26.8.0 solves in 722 iterations
+  (390 s) runs away on 26.10.1: the complementarity reaches its minimum (8.7e-4) at iteration 80, then climbs back
+  toward 1 to the iteration limit. The same trajectory to the digit on the A100 and the L40S, so it is the version,
+  not the GPU. The GHG row in 16,384 pieces rescues it on 26.10.1 too (Optimal, 885 iterations, 3,911 s), 10× the
+  time of 26.8.0 unsplit.
+- **The route in force:** 26.10.1 unsplit → 26.8.0 unsplit → the GHG row in 16,384 pieces. Of the years run so far
+  almost all end at the first step.
+- **The current code solves too.** Three GHG-binding years built with the runs' own code (no
+  `drop_arcs_of_pinned_sources`, fixed columns kept), which on 26.8.0 failed every route (CPU barrier at both
+  rungs; one also the GPU in pieces), are Optimal unsplit on 26.10.1 in 410–802 iterations. With 26.10.1 the GPU
+  solve of these years does not depend on the two pending column-space changes.
+- **The optimum is the same.** The objectives of the unsplit 26.10.1 solve, the 26.8.0 solve in pieces and Gurobi's
+  barrier agree within 1e-5 … 4e-4 in the full model's unit; tightening cuOpt's dual tolerance 100× moves its
+  value by 4e-5, so the unsplit 26.10.1 point is stable, and where they differ it is the higher (the objective is
+  maximised).
+- **`requirements.yml` now pins `cuopt-cu13==26.10.1`.** Upgrading an env changes only the RAPIDS packages (cuopt,
+  libcuopt, cudf, rmm, raft, kvikio): numpy 2.4.6, pandas 3.0.3, pyarrow 23.0.1, scipy and gurobipy unchanged.
+
+### 1. The same model on the two versions
+
+Every model below is one presolved model (cuOpt's PSLP, written to disk once) given to both versions: barrier, no
+crossover, primal tolerance 1e-6 relative / 1e-3 absolute, dual 1e-2, iteration limit 1,200.
+
+| year (RES1, renewables, GHG row binding) | presolved rows | 26.8.0 unsplit | 26.10.1 unsplit |
+|---|---|---|---|
+| GHG_low_BIO_high_CUT_50 2024 | 3,893,457 | NumericalError at 1 (L40S and A100) | Optimal 561 it, 408 s (A100); 565 it, 477 s (L40S) |
+| GHG_high_BIO_high_CUT_50_DP_on 2048 | 4,010,710 | NumericalError at 1 (L40S and A100) | Optimal 673 it, 505 s (A100) |
+| GHG_high_BIO_high_CUT_10 2028 | 4,388,797 | NumericalError at 1 | Optimal 1,013 it |
+| GHG_high_BIO_high_CUT_40 2042 | — | NumericalError at 1 | Optimal |
+| GHG_high_BIO_off_CUT_50_AMORT 2040 | — | NumericalError at 1 | Optimal |
+| GHG_high_BIO_high_CUT_50_CO2_on 2045 | 4,292,208 | NumericalError at 1 | Optimal 583 it |
+| GHG_high_BIO_high_CUT_50_SSP126 2043 | — | NumericalError at 1 | Optimal 1,003 it |
+| GHG_high_BIO_high_CUT_50_SSP585 2045 | — | NumericalError at 1 | Optimal |
+| GHG_low_BIO_high_CUT_30 2037 | — | NumericalError at 1 | Optimal |
+| GHG_low_BIO_high_CUT_40 2024 | — | NumericalError at 1 | Optimal |
+| GHG_low_BIO_off_CUT_50 2049 | 3,963,512 | Optimal 722 it, 390 s (A100); 655 it (L40S) | runaway to the iteration limit (A100 and L40S) |
+| GHG_off_BIO_high_CUT_10 2042 (no GHG row) | 3,442,481 | Optimal 287 it, 143 s | Optimal 271 it, 144 s |
+
+Two of the 26.10.1 runs end close to the 1,200-iteration limit (1,003 and 1,013); a limit of 2,000 would leave room.
+
+The presolved model of a year can differ between machines (GHG_off 2042: 3,442,481 rows on the A100 node, 3,212,041
+on Aquila): PSLP stops at a time budget, so a slower or busier machine stops it at another point. Both versions give
+the same model on the same machine. The objectives of the two presolved models agree within 4e-5.
+
+### 2. The current code on 26.10.1
+
+The runs' own code builds models with the fixed columns and the arcs of pinned sources still in (see 20261205).
+Three GHG-binding years of that code failed every route on 26.8.0:
+
+| year (runs' code) | before (26.8.0 / CPU) | 26.10.1 unsplit, L40S |
+|---|---|---|
+| GHG_high_BIO_high_CUT_20 2044 | Gurobi barrier fails ScaleFlag 2 and 3 (rows 0.67 off) | Optimal 419 it, 430 s, rows 1.0e-7 |
+| GHG_high_BIO_off_CUT_50_AMORT 2043 | Gurobi barrier fails both rungs | Optimal 410 it, 343 s, rows 7.9e-9 |
+| GHG_high_BIO_high_CUT_50_SSP585 2045 | both Gurobi rungs fail; GPU 16,384 pieces fail | Optimal 802 it, 870 s, rows 8.7e-7 |
+
+The two column-space changes still make the model cleaner (fewer columns pinned at a bound, a lower stall risk on
+held sources, 20261205) and are a separate decision; they are no longer what decides whether these years solve.
+
+### 3. The objectives agree
+
+In the full model's unit (presolved objective − presolve's objective offset + the fixed columns' constant; the
+offsets are equal for the unsplit model and the model in pieces):
+
+| year | 26.10.1 unsplit (A100) | 26.8.0, 16,384 pieces (L40S) | Gurobi barrier (CPU) |
+|---|---|---|---|
+| CO2_on 2045 | 19,747.43 (dual tol 1e-4: 19,748.21) | 19,740.76 | 19,744.98 |
+| AMORT 2040 | 45,119.86 | 45,119.63 | 45,122.52 |
+| CUT_40 2042 | 20,282.69 | 20,282.33 | 20,229.18 (rows 4.4e-2 off) |
+| CUT_50 2024 (GHG_low) | 25,925.29 | 25,925.60 | — |
+| DP_on 2048 | 52,646.66 | — | 52,643.28 |
+| CUT_10 2028 | 1,568.79 | 1,567.96 | 1,568.73 |
+| CUT_30 2037 (GHG_low) | 23,709.04 | 23,712.97 | — |
+| CUT_40 2024 (GHG_low) | 27,180.86 | 27,175.48 | 27,181.95 |
+
+The full value is the presolved one minus 10–14 thousand, so a barrier's stopping gap on the presolved objective
+shows up a few times larger here. No sign pattern between the versions; on CO2_on 2045 a 100× tighter dual tolerance
+moves the unsplit value by +0.78 and away from the others, so there the unsplit point is the better one and the
+split (whose link columns make the system harder, 20261205 section 4) stops short.
+
+### 4. All failed years of Xinhao's runs on the GPU
+
+The 252 RES1 years of Xinhao's 38 runs that ever failed or needed a fallback are rebuilt (fix code) and solved on
+the GPUs (L40S, A100s) by the route above, and by Gurobi's barrier on the CPU as a check.
+
+At 21:00 (models ready 188 of 252, 8 building):
+
+| | years |
+|---|---|
+| solved on the GPU | 59 (50 unsplit, 9 with the GHG row in pieces) |
+| solved by Gurobi's barrier on the CPU (no crossover) | 54 (41 at ScaleFlag 2, 10 at ScaleFlag 3, 3 in a long rerun) |
+| solved by either | 87 |
+| failed every route tried | 1 (below) |
+
+Of the 30 years with a result on both sides, 26 are solved by both; 2 only on the GPU and 1 only on the CPU (DP_on
+2048, which 26.8.0 fails and 26.10.1 solves unsplit on the A100, not yet in this count). Seven more years fail both
+Gurobi rungs and wait for the GPU.
+
+The one year no solver finished (GHG_high_BIO_off_CUT_50 2050: Gurobi at both rungs to its 3 h limit and a 3.4 h rerun
+to Numerical trouble; on the GPU 12.7 M rows after presolve, above the 8.5 M-row cap of the GPU tests) was built from a state whose
+previous eight years had been solved by barrier without crossover or push: 2.0 M source nodes with a base ≤ 1e-6 and
+2.7 M in (1e-6, 1e-4], against at most 871 and 5 in the other 104 models, and 13.9 M rows against 5.2–8.1 M. The
+slivers of an interior point carried forward make the model, not the year, unsolvable; the runs' own data were since
+re-solved with a vertex each year and hold none, and that year is solved in them.
+
+Building a RES1 model is the bottleneck (15–35 min a model, ~190 GB at its peak), not the solve. On the GPU a year
+without the GHG row takes 4–7 min including presolve; a year with it 7–50 min, most of it presolve (5–40 min,
+CPU-bound). Gurobi's barrier on the CPU takes 35 min to several hours on the same models, where it succeeds.
+
+### 5. Open
+
+- **cuOpt's crossover is no faster in 26.10.1.** Every solve above is barrier without crossover (an interior point;
+  the production flow pushes it to a vertex with Gurobi in 3–4 min). On one RES1 GHG year (GHG_high_BIO_high_CUT_10
+  2025, the same presolved model for both versions, L40S) cuOpt's own crossover needs 3.67 M dual pushes and does
+  1,000 in 41–52 s on either version (26.8.0: 28,000 in 1,140 s; 26.10.1: 10,000 in 490 s): about 42–44 h for the
+  dual pushes alone. Gurobi stays the step that turns the GPU's point into a vertex.
+- **The iteration limit.** Two years on 26.10.1 were Optimal at 1,003 and 1,013 iterations, and one (GHG_low_BIO_high
+  _CUT_10 2048) reached 1,200 still converging (feasible to 1e-11, gap 5e-5 against 1e-5): the unsplit steps now run
+  to 2,000. A second kind of non-convergence on 26.10.1 is the runaway of section 1 — so far only in
+  GHG_low_BIO_off_CUT_50 (2048 and 2049), where more iterations do not help and 26.8.0 is the next step.
+- The other machines' luto envs (Gadi, Deakin, Denethor) still carry 26.8.0.
+
+---
+
+## 20261205 — one sliver ag source held by a non-reversible ag management stalls cuOpt's barrier at complementarity 1e-5; without its 16 arcs the year is optimal in 451 iterations
+
+### TL;DR
+
+- **The stall.** RES1 with renewables, 2033 (GHG rows left out of the GPU solve, as in every year): cuOpt's barrier
+  reaches primal / dual residuals of 1e-10 / 1e-12 and a flat objective by iteration ~470, then runs to its time
+  limit — 5,923 iterations, 3,633 s, no solution — with the relative complementarity wandering between 1e-5 and
+  3e-4. cuOpt is Optimal only under 1e-8 (fixed; no setting reaches it) and returns nothing at a time limit. The
+  seven years before solve in 395–499 iterations.
+- **Where it sits.** At iteration 600 of the stalled solve, of 26.5 M complementarity
+  products (x·z of columns and slacks, w·v of upper bounds) all are at one value, 8.3e-8, except **10 column
+  products, up to 0.6**. The ten are ag → ag arcs of ONE cell, whose node rows carry duals of 4e9.
+- **What it is.** An ag source of base 5.29885e-05 (a sliver) carries a non-reversible ag management (a renewable)
+  with lb = 5.2e-05 — last year's adoption, floor-truncated at `ROUND_DECIMALS`. The link row X_am ≤ X_ag holds the
+  source at X_ag ≥ 5.2e-05, so its 16 arcs out can together carry 9.9e-7 more than flows in: a slit 1e-6 wide in a
+  source that is itself 5e-5. A room of exactly 0 is removed by presolve; a slit is not.
+- **Confirmed by removal.** The same model with the 16 arcs of that one source at ub = 0 (16 of 15.4 M columns):
+  **Optimal, 451 iterations, 528 s.** With the arcs out of every ag source held whole this way (18,182 sources,
+  170,991 arcs): Optimal, 443 iterations, 512 s, and a cleaner end — residuals 8e-13 / 1e-16 against 1e-10 / 3e-12,
+  and the dual objective agrees with the primal (23,869.8 / 23,866.6) where the narrow test's does not (52,162).
+- **Why 2033.** Sources held within 1e-7 … 1e-6 of their base exist in 2031 and 2032 too (19 and 14), all with a base
+  of ~0.217: those years solve. 2033 has 16, one of them the sliver. Renewables grow every year, so later years can
+  meet it again.
+- **2041 / 2042 (added 20261206, section 5).** The held source that stalls 2042 has a base of 0.99995 (room
+  1.0e-6): closing the arcs of the sliver sources only makes the stall, and in 2041 makes cuOpt's presolve call a
+  feasible model infeasible. Closing the arcs of every held source: Optimal in 483 iterations, nothing lost.
+- **The fix** (`col_builder.drop_arcs_of_pinned_sources`): an ag source whose largest ag-management lb is within
+  `FEASIBILITY_TOLERANCE × 10` of its base gets no arcs. The same family as 20261126 (arcs out of irreversible
+  non-ag sources; lower bounds truncated just under the upper bound), reached this time through the link row.
+
+### 1. The stalled iterate
+
+| products at iteration 600 | count | median | p99 | max | over 1e-8 · (1 + \|obj\|) | over 100 × that |
+|---|---|---|---|---|---|---|
+| x·z, columns | 10,031,811 | 8.32e-8 | 8.32e-8 | 0.603 | 10 | 6 |
+| x·z, slacks | 6,395,106 | 8.32e-8 | 8.32e-8 | 9.3e-7 | 0 | 0 |
+| w·v, upper bounds | 10,031,811 | 8.03e-8 | 8.32e-8 | 9.3e-7 | 0 | 0 |
+
+(Presolved model, 6,694,105 × 10,031,811; fixed columns out; the line is a product of 5.6e-4.) The ten columns have
+values of 1e-9 … 1e-7 and reduced costs of 1e6 … 1.7e8; |y| has median 0.5 and maximum 1.2e10. The dual objective
+creeps by about 5 per iteration: the duals of the slit run along a ray.
+
+The point itself is good: bounds met, largest row violation 1.6e-6 (two rows over 1e-6), objective settled to five
+digits. A point at complementarity 1e-5 is enough to start the push to a vertex from; cuOpt does not hand it over.
+
+### 2. The sources held by an ag-management lower bound, by year (model as built, grouped)
+
+| year | ag sources with an am lb and arcs out | room exactly 0 | room 1e-9 … 1e-6 | smallest base among them |
+|---|---|---|---|---|
+| 2029 | 16,202 | 16,174 | 1 | 0.094 |
+| 2031 | 17,466 | 17,406 | 19 | 0.217 |
+| 2032 | 17,817 | 17,761 | 14 | 0.217 |
+| 2033 | 18,227 | 18,166 | 16 | **5.3e-5** |
+
+Room = base − the largest am lb on the source. The room is exactly 0 where the base is itself a `ROUND_DECIMALS`
+number (lb = floor(base) = base); it is a rounding step where it is not (base 0.21696083, lb 0.216960).
+
+### 3. The removal tests (L40S, cuOpt 26.08, as the run solves the year)
+
+| model | termination | iterations | barrier s | primal / dual residual at the end | objective (cuOpt's log) |
+|---|---|---|---|---|---|
+| as built | time limit | 5,923 | 3,633 | 1e-10 / 4e-12 | 23,867.5 … 23,868.3, wandering |
+| 16 arcs of the one sliver source closed | Optimal | 451 | 528 | 1e-10 / 3e-12 | 23,866.15 |
+| 170,991 arcs of the 18,182 held sources closed | Optimal | 443 | 512 | 8e-13 / 1e-16 | 23,866.58 |
+
+The three objectives agree within the barrier's own gap at termination (primal and dual objectives ~3 apart at a
+relative complementarity of 1e-8 over 26.5 M products). Either restricted model's solution is feasible for the full
+model.
+
+### 4. The rule in the model
+
+`drop_arcs_of_pinned_sources` runs in `get_cols` after the ag-management columns are built: the largest lb of the am
+columns on each ag (lm, cell, lu) is compared with the entry's base, and where base − lb < `FEASIBILITY_TOLERANCE × 10`
+the source's ag → ag and ag → non-ag arcs are not built. What it removes from the model: a net outflow of less than
+1e-5 of the cell from such a source, and the exchange of a held source's land for land flowing in (the management
+staying on land that arrived this step). Land under a non-reversible management does not leave its land use.
+
+Not changed: the truncation of the am lb itself, and the sources whose room is larger than the threshold (their arcs
+stay, limited by the link row as before).
+
+A sanity check at RES5 (default settings, Gurobi barrier + crossover, three steps, the rule on / off; not the
+acceptance test — that is section 3, RES1 on the GPU):
+
+| step | sources / arcs not built | objective, rule on | objective, rule off | barrier iterations on / off | work units on / off |
+|---|---|---|---|---|---|
+| 2010 → 2030 | 0 / 0 (no adoption in the base year) | −65,271.18763 | −65,271.18763 | 160 / 160 | 534 / 534 |
+| 2030 → 2035 | 15,801 / 126,687 | −21,892.30527 | −21,892.30508 | 193 / 177 | 601 / 559 |
+| 2035 → 2040 | 15,863 / 126,838 | 19,339.66161 | 19,339.66169 | 148 / 155 | 451 / 495 |
+
+The objective moves in the ninth digit (1.9e-4 and 8e-5 of ~2e4): the arcs the rule removes carry nothing.
+
+### 5. 2041 and 2042: the held source can be a large one, and a rule by the size of the base is wrong (20261206)
+
+The same run, eight years on. The run's GPU step had the rule in a narrow form: only the held sources with a base
+under 1e-3 lose their arcs (4 sources, 64 arcs in each of the two years). Three forms of the 2042 model, cuOpt on
+the L40S, the GHG rows out:
+
+| 2042 | termination | iterations | barrier s | end of the solve |
+|---|---|---|---|---|
+| no arcs closed | Optimal | 497 | 556 | |
+| arcs of the held sources with base < 1e-3 closed (64 arcs) | iteration limit | 801, and 1,201 in a rerun | 760 / 958 | primal flat, complementarity 1e-4 … 3e-2 |
+| arcs of every held source closed (20,897 sources, 207,909 arcs) | **Optimal** | 483 | 528 | residuals 1.6e-12 / 1.2e-16, primal and dual objectives 5.5 apart, rows met to 6.7e-9 |
+| the 64 arcs closed and the ten am lbs within 1e-5 under their base raised to it | Optimal | 492 | 547 | rows met to 5.0e-7; dual objective 5,100 off the primal |
+
+- **Where the narrow form stalls.** At iteration 601, of 27.1 M products all are at 8.4e-8 except two (0.094 and
+  0.046), both on arcs out of ONE ag source: base 0.9999480, its non-reversible management's lb 0.9999470 — a room of
+  1.013e-6 on a source that is the whole cell. It is no sliver, so the narrow form keeps its arcs; and it closes the
+  arcs of the 5.2e-5 neighbour that flow into it, which leaves the 1e-6 slit as that source's only freedom. With no
+  arcs closed the neighbour's inflow passes through and the year solves.
+- **2041, the narrow form: cuOpt's presolve reports "infeasible" on a feasible model.** The same two sources one
+  year earlier; the large one then has room exactly 0 (lb = base). With the one arc from the sliver into it closed,
+  PSLP stops with "infeasible"; Gurobi's barrier on the identical model finds a point (68 iterations, rows met to
+  5.9e-8, bounds to 1.4e-12). The presolve passes when the large source's own 16 arcs are closed too, and when no arc
+  is closed. Its verdict also moves with the load of the machine: the presolve works to a time budget, and four
+  running at once stopped early (108–122 s instead of 52 s, 7.14 M rows left instead of 6.68 M) without the
+  "infeasible".
+- **The wide form costs nothing here either.** Objectives of the three converged or flat 2042 runs, each with its
+  presolve's offset taken off: 36,877.5 (narrow, flat primal), 36,873.7 (wide), 36,871.9 (lbs raised) — inside the
+  5.5 between the wide run's primal and dual. The 207,909 arcs carry nothing.
+- **The presolve needs nothing beside it.** With every held source's arcs closed and no other change, PSLP passes in
+  both years (2041: 6,681,340 rows left; 2042: 6,935,139, the same model as with explicit lower bounds on the ag
+  columns).
+
+Held sources in the two years (grouped model): 21,634 and 20,897 within 1e-5 of their base, all but about ten at
+room exactly 0; the ten have rooms of 3e-8 … 1e-6 on bases from 0.14 to 0.99995.
+
+So the rule stands as section 4 states it — by the ROOM (base − lb < `FEASIBILITY_TOLERANCE × 10`), whatever the
+size of the base. Raising the truncated am lb to the base also ends the stall but leaves the duals of the room-0
+sources unbounded; not building the arcs gives the cleaner solve.
+
+**2050: the same sources, another symptom.** The year as built (no arcs closed, GHG rows out) does not stall to a
+limit: cuOpt ends with a numerical error at iteration 135 (283 s). To iteration 59 it runs like 2049
+(complementarity 0.21); then the complementarity climbs back to 1e2 – 1e4, the dual objective rises, the primal
+residual stays at 2e-6, and from iteration 131 the linear solve's residual jumps from 1e-2 to 1e3. The model holds
+18,793 held ag sources: 18,724 at room 0, **six with a room of 6e-8 … 9.8e-7 on bases of 0.217 … 0.819**. With the
+arcs out of every held source closed: **Optimal, 446 iterations, 467 s**; both GHG rows met with slack (1,196 and
+3,770). A slit source can therefore end a solve as a numerical error as well as a stall.
+
+---
+
+## 20261205 — cuOpt's barrier fails with the GHG rows because the matrix it assembles (A Θ Aᵀ) is wrong in two entries of the widest row; the same row written as four narrower rows solves (exact)
+
+### TL;DR
+
+- **The second failure of the entry below ("not cured") has a cause.** cuOpt 26.08's barrier forms the normal
+  equations A Θ Aᵀ on the GPU (cuSPARSE SpGEMM) and hands them to its factorisation. At one iteration of the
+  failing solve, against the same matrix computed in float64, **2 of the 178,872,047 entries cuOpt factors
+  differ — both in the ag GHG row, the widest row of the model (6.94 M entries)**: its diagonal 0.9 % too small, its
+  entry with the LULUCF row 75 % too small and not equal to its mirror (the matrix cuOpt factors is not symmetric).
+  Every other entry agrees to 2.5e-10. Not a random event: three runs of the solve print the same residuals to
+  the digit.
+- **The row written as narrower rows — exactly — and the year solves.** `a x ≤ u` as n rows
+  `a_k x − t_k = floor_k` (t_k ≥ 0) and one short row `Σ t_k ≤ u − Σ floor_k`: 4 rows and 4 columns more, the same
+  optimum. The first year with both GHG rows (RES1, renewables, 7.26 M × 10.8 M after presolve): unsplit,
+  "Search direction computation failed" at iteration 23; **ag row as 4 rows of 1.74 M entries: Optimal, 620
+  iterations, 929 s**; LULUCF row as 2 as well: Optimal, 624 iterations, 835 s, the same objective.
+- **Not the factorisation, not the model's rank, not presolve.** The GPU factorisation library alone solves the
+  exact matrix to 5e-7 under cuOpt's own settings; no row of the matrix is near a combination of the others; the
+  presolved model is feasible.
+- **Not the size of the arc entries either, for this failure**: with the 3,112 LULUCF-row entries above 1 (solver
+  units) clipped to 1, the unsplit model fails at iteration 16.
+- **The model with the GHG rows stays hard for a barrier on the CPU**: Gurobi's default barrier on the same
+  presolved model ends in Numerical trouble at iteration 416 (4,086 s; primal residual flat at 1.3e-3 from ~160) —
+  the year needed NumericFocus 2 and 3.6 h. The split is a fix for cuOpt's assembly, not for that.
+- **The split is not free** (section 4): its link columns outweigh the pieces 1e6–1e8 to 1 in A Θ Aᵀ; two years
+  that solve unsplit in ~400 iterations end at the iteration limit with it. Unsplit first; split only on failure.
+- **On the model as built the split needs the two passes of the entry below as well.** Split, then cuOpt's PSLP
+  presolve: no failure of the linear solve (unsplit: iteration 0), but the solve ends at its iteration limit with
+  the dual infeasibility flat at 570 and everything else converged — PSLP left 148 columns fixed at 0 (and took
+  1,116 s with the wide rows in; 45–58 s without them). With those 148 out: **Optimal, 588 iterations, 883 s**.
+  Without any cuOpt presolve the split model does not converge in 1,000 iterations (1,720 s).
+- Open at the time of writing: a year whose GHG row BINDS (every saved year of the other RES1 study has one GHG row
+  of 5.8–7.0 M entries, binding — the years that needed the price search).
+
+### 1. The matrix cuOpt assembles, entry by entry
+
+Iteration 22 of the failing solve, the matrix cuOpt factors against the same matrix in float64 (same sparsity
+pattern):
+
+| entry | exact (float64) | cuOpt | |
+|---|---|---|---|
+| (27, 27) | 4.262954527e-09 | 4.224556463e-09 | −0.90 % |
+| (27, 28) | 1.039955738e-08 | 2.548258139e-09 | −75.50 % |
+| (28, 27) | 1.039955738e-08 | 1.039955738e-08 | right |
+| the other 178,872,044 | | | within 2.5e-10 of √(M_ii M_jj), median 2e-16 |
+
+Row 27 is the ag GHG row (6,940,181 entries), row 28 the LULUCF row (3,799,258; its own diagonal, 3.8 M products,
+is right). (27,27) is a sum of 6.94 M products, (27,28) of 2,829,563 — all but 1.3 % positive, so no cancellation:
+float64 rounding would give ~1e-24, and a float32 sum gives the right value. Both entries are too SMALL: terms are
+missing. The next widest rows (2.58 M, 1.98 M entries) are assembled correctly.
+
+What the wrong entries do: the factor is of a matrix whose GHG block is off by percents, while the residual cuOpt
+tests, ‖A Θ Aᵀ dy − h‖∞ > 1e4 (absolute), is against the true operator. The error is δ(27,27)·dy₂₇ + δ(27,28)·dy₂₈;
+dy reaches 4e10 by iteration 22. It grows with the square of the GHG rows' scale — as built the solve fails at
+iteration 0, with the two rows × 1e-3 at iteration 23, with the rows at norm 1 at iteration 8 — and with the rows
+scaled far down (× 1e-6) the absolute test passes but the row's direction stays wrong: the solve stalls at a
+constant primal residual (357 iterations, then NumericalError). With the ag row out and the LULUCF row in, the
+residuals are clean for 80 iterations.
+
+### 2. What was ruled out on the way
+
+| suspect | test | result |
+|---|---|---|
+| the factorisation (cuDSS) | the exact matrix of iteration 23 given to the library alone: cuOpt's settings; SPD; two refinement steps; analysis on the starting matrix then values replaced (what cuOpt does); matching | 5.4e-7 / same / 1.2e-7 / 5.4e-7 / 5.1e-7 relative, no perturbed pivot |
+| a near-dependent row | LDLᵀ in float64 (CHOLMOD) at iterations 18, 22, 23: smallest pivot over its diagonal | 0.11–0.16: no row is a combination of the others |
+| presolve (PSLP) making it infeasible | Gurobi presolve + barrier on the presolved model | feasible |
+| cuOpt's column normalisation shrinking the arcs' ±1 entries | columns whose norm is set by the LULUCF entry | 20 columns: no |
+| large LULUCF arc entries | 3,112 entries above 1 clipped to 1 | fails at iteration 16 |
+| the GHG rows' scale | rows × 1e-6 and × 1e-9 | no failure flag, stalls |
+
+### 3. The split, and what it is not
+
+The split is exact (toy LP: the same optimum to 15 digits, the same duals on the split row, '<' and '>' rows) and
+belongs where a model is handed to cuOpt — it works around a defect of one engine's dependency, the model's rows
+do not change and Gurobi needs none of it. Rule used: every '<' / '>' row above 2 M entries, in parts of at most
+2 M (3.8 M was assembled correctly here, 6.94 M was not; where the limit lies, and whether it depends on the row's
+place in the matrix, is not known).
+
+An earlier split of the GHG row (20261126, by magnitude bands) did not help: its widest part was still 6.4 M
+entries.
+
+The same year from the model as built (12.2 M × 15.3 M with LUTO's fixed columns out), ag GHG row in 4 parts:
+
+| route | result |
+|---|---|
+| unsplit, PSLP | "Search direction computation failed" at iteration 0 |
+| split, PSLP (1,116 s) | iteration limit at 1,000 (2,571 s): primal 2e-9, complementarity 4e-15, objective flat, **dual infeasibility flat at 570** — 148 columns left fixed at 0 by PSLP |
+| split, PSLP, those 148 columns out, solved without presolve | **Optimal, 588 iterations, 883 s**; rows met to 1.3e-8 |
+| split, no cuOpt presolve at all | iteration limit at 1,000 (1,720 s): residuals 2e-9 / 6e-10, complementarity ~1, objective still moving |
+
+So with the GHG rows in, the route is: split the wide row, presolve, take out what presolve fixed, solve — about
+33 min of solver time for this year (the CPU needed 3.6 h), of which PSLP is 19: one row of millions of entries is
+what makes PSLP slow (20261204, section 10).
+
+### 4. The split has a cost of its own: use it only where the unsplit model fails (added 20261205, evening)
+
+Three more RES1 years (other scenario runs; GHG row binding; fixed columns out, presolve, columns presolve left fixed
+out, cuOpt 26.08 on the L40S), the GHG row split in 4 against the same model unsplit:
+
+| year | split in 4 | unsplit |
+|---|---|---|
+| A (4.01 M × 6.20 M after presolve) | iteration limit at 1,200 (725 s): relative primal residual flat at 6e-7 | **Optimal, 408 iterations, 344 s**; rows met to 1.8e-9 |
+| B (3.71 M rows) | iteration limit at 1,200 (664 s) | **Optimal, 401 iterations, 256 s**; rows met to 3.3e-9 |
+| C (4.39 M rows) | "Optimal" after 1,142 iterations (743 s) with a row off by 0.037; again: 1,061 iterations (709 s), off by 0.034 | "Search direction computation failed" at iteration 0 (174 s) |
+| D (4.23 M rows) | Optimal, 608 iterations, 452 s | "Search direction computation failed" at iteration 0 |
+| E (3.98 M rows) | not run | **Optimal, 488 iterations, 369 s**; rows met to 1.0e-8 |
+| F (4.50 M rows) | | "Search direction computation failed" at iteration 1 (150 s) |
+| G (4.47 M rows) | | "Search direction computation failed" at iteration 1 (174 s) |
+| H (4.29 M rows) | | "Search direction computation failed" at iteration 1 (156 s) |
+
+With the split the solve lags from the start (year A, relative primal residual at iterations 90 / 300 / 400: 1.0e-5 /
+2.4e-6 / 4.6e-7; unsplit 1.3e-9 / 1.2e-10 / 4e-13), and cuOpt reports a residual of its linear solve on every
+iteration (0.01 … 12.7 across the split solves, ‖h‖ ≈ 1e4; never on the unsplit solve).
+
+The cause, at an iterate of year A (iteration 120):
+- the whole primal residual sits on the four pieces (0.094, 0.082, 0.044, 0.006 in the rows' units; the sum row
+  1e-5; every other of the 4.0 M rows ≤ 1.6e-6);
+- the matrix cuOpt assembles is correct here (all 99.9 M entries of A Θ Aᵀ to 7e-12): this is not the fault of
+  section 1;
+- in A Θ Aᵀ each piece's diagonal is its link column t_k, not the piece: weights of 4.2e6, 4.0e7, 5.2e5, 3.3e6 against
+  the pieces' own 0.91, 1.55, 0.007, 1.57 — ratios of 2e6 to 7e7. t_k carries the partial sum of ~1.6 M columns
+  (hundreds to thousands, in a box it never touches), the piece's own weight is the sum of their squares (about 1).
+  The five rows are near-dependent to 6–8 digits; a double-precision factorisation on the CPU leaves the same
+  residual in the same four rows. The ratio does not depend on any row or column scaling and falls only like 1/n
+  with n pieces.
+
+So the split is exact as a model and ill-conditioned as a linear system. The route for a GHG year on the GPU is:
+unsplit first; the split only when the unsplit solve fails in its linear solve (year D), and then the returned
+solution's rows are checked — an "Optimal" from a split solve is not enough (year C). Year A's unsplit GHG row has
+5.89 M entries after presolve (6.5 M before) and solves cleanly.
+
+What fails in year C unsplit is the fault of section 1 again. At iteration 0 the matrix cuOpt assembles differs from
+A Θ Aᵀ in **one of 100,210,539 entries: the diagonal of the GHG row** (6,645,265 entries) — 13.1326 where it is
+14.6348. Every other entry agrees to 3.5e-14. Of the row's own a Θ aᵀ = 1.5057 the assembled entry holds 0.0035: the
+products of the last 1.39 M columns of the row, the first 5.25 M are missing. The right matrix is easy — a
+double-precision factorisation on the CPU solves it to 6e-11, no small pivot — and the wrong entry sits on the row
+with the largest right-hand side (1.8e6), so the first direction already fails the residual test (1.55e5).
+Moving the row to the top of the model (row order only) does not help: the same failure at iteration 0 (8.6e4).
+
+So three of the ten years (A, B, E) solve unsplit, and seven (C, D, F, G, H, I, J) fail unsplit at the first directions
+by the wrong assembly; of those, the split in 4 solved D and returned an inaccurate "Optimal" for C.
+
+**What separates them in these years is the size of the model; which count is the cause is not found.** Counting the intermediate products of A·Aᵀ on the presolved
+model (the sum over the columns of the squared number of entries, slack columns included):
+
+| year | rows | products of A·Aᵀ | GHG row, entries | unsplit |
+|---|---|---|---|---|
+| B | 3.71 M | 237.1 M | 5.61 M | Optimal |
+| A | 4.01 M | 264.0 M | 5.89 M | Optimal |
+| E | 3.98 M | 266.5 M | 5.81 M | Optimal |
+| C | 4.39 M | 292.7 M | 6.65 M | fails |
+| D | 4.23 M | 304.7 M | 6.25 M | fails |
+| the 20261205 year of section 1 | 7.26 M | 536.7 M | 6.94 M | fails |
+
+2^28 = 268,435,456 products lies between the two groups, the nearest pass 0.7 % under it. In year C the missing part
+of the GHG row's diagonal is, to within 0.5 %, the part of the row's products that falls in the second of the chunks
+the product is formed in (15 % of the products each). The number of rows separates the groups as well, and so does
+the GHG row's width.
+
+**A synthetic LP reproduces the fault (20261206); the rule behind it is not found.** n columns in [0, 1], each in 8
+band rows of 8 entries and in one row over every column (the last row), all rows inequalities: n·9² + n + 1 products.
+cuOpt's barrier, presolve off:
+
+| columns | products of A·Aᵀ | the wide row's products | result |
+|---|---|---|---|
+| 3.2 M, 3.3 M | 262.4 M, 270.6 M | 28.8 M, 29.7 M | Optimal, 41–43 iterations |
+| 3.7 M, 3.9 M, 4.0 M | 303.4 M, 319.8 M, 328.0 M | 33.3 M, 35.1 M, 36.0 M | Optimal, 41–42 iterations |
+| 4.085 M, 4.1 M, 4.2 M | 335.0 M, 336.2 M, 344.4 M | 36.8 M, 36.9 M, 37.8 M | **fails at iteration 0**: ‖A Θ Aᵀ dy − h‖ 9e5 against ‖h‖ 1e6 |
+
+With other shapes of the same LP (k entries a column): 6.2 M and 7.2 M columns at k 6 (229.4 M and 266.4 M products,
+the wide row 37.2 M and 43.2 M) solve; 2.5 M and 2.6 M at k 12 (362.5 M and 377.0 M products, the wide row 30.0 M and
+31.2 M) solve; 2.6 – 3.0 M at k 10 (262.6 – 303.0 M, the wide row 26 – 30 M) solve. So none of these alone is the
+cause, on the real and the synthetic cases together: the total products (377 M passes, the real 292.7 M fails), 2^28
+of them, the wide row's own products (43.2 M passes), the product of the two, the size of a chunk, a chunk boundary
+inside the wide row (the real row moved to the top has none and fails), the number of rows, the row's share
+(12.4 – 13.5 % in both real groups) or its position. A newer build of the GPU sparse library (cuSPARSE 12.9.4.2 in
+place of the one cuOpt 26.08 ships) fails identically. What holds: the fault is in the assembly of A Θ Aᵀ, it needs
+a very wide row in a large product, and it is deterministic — the 4.085 M-column LP is a one-minute reproduction
+with no model data in it.
+
+**Many small pieces, with cuOpt's AMD ordering, is the route for a year that fails unsplit.** The ill-conditioning
+of the split is the number of entries a piece holds, so it falls with more pieces; year C:
+
+| GHG row of year C | presolve | factor nonzeros | linear residual reported | result |
+|---|---|---|---|---|
+| unsplit | 640 s | | | fails at iteration 0 |
+| 4 pieces (1.6 M entries each) | 327 s | 3.07e7 | every iteration | "Optimal", 1,061 iterations, 709 s, a row off by 0.034 |
+| 1,024 pieces (6,400 each) | 34 s | 3.18e7 | every iteration | iteration limit at 1,200, far from converged |
+| 16,384 pieces (400 each), default ordering | 46 s | 1.52e8 | once in 75 iterations | 4.1 s an iteration (0.6 s with 4 pieces); stopped |
+| **16,384 pieces, `CUOPT_ORDERING = 1` (AMD)** | 46 s | 3.41e7 | twice | **Optimal, 614 iterations, 942 s**; largest row violation 1.3e-6; objective 17,785.51 |
+
+- A double-precision factorisation on the CPU already solves the 1,024-piece system to 2e-6 (16,384: 3e-7, the
+  level of the model's other rows; 4 pieces: 0.14); cuOpt's GPU factorisation needs the smaller pieces.
+- With 16,384 pieces the default ordering fills the factor five-fold; AMD brings it back to the 4-piece size.
+- The presolve falls from minutes to under a minute: the wide row is what it spends its time on. Stage for stage,
+  the many-piece route (about 100 s + 942 s) costs what the unsplit route costs where that works (400 to 700 s of
+  presolve + 250 to 370 s).
+- The objective agrees with the 4-piece "Optimal" (17,785.49), whose rows were off by 0.03. The row violation of
+  1.3e-6 is not yet the 1e-9 to 1e-8 of an unsplit solve.
+
+The same route on the other years that fail unsplit, as they come:
+
+| year | unsplit | 16,384 pieces + AMD ordering |
+|---|---|---|
+| C | fails, iteration 0 | Optimal, 614 iterations, 942 s; rows met to 1.3e-6 |
+| F | fails, iteration 1 | Optimal, 695 iterations, 1,093 s; rows met to 2.1e-8 |
+| G | fails, iteration 1 | Optimal, 735 iterations, 1,197 s; rows met to 2.9e-7 |
+| H | fails, iteration 1 | Optimal, 537 iterations, 813 s; rows met to 4.7e-8 |
+| I (4.01 M rows unsplit) | fails, iteration 1 | **fails at iteration 313**: from iteration ~230 the dual residual jumps, the dual objective climbs to 2.4e11 and stays; 50 linear-residual lines |
+| J | fails, iteration 1 | Optimal, 649 iterations, 992 s; rows met to 4.6e-8 |
+| K (a year outside the ten: its unsplit solve does not fail, it stalls) | iteration limit, 1,201 iterations | Optimal, 879 iterations, 1,082 s; rows met to 1.8e-8 |
+| K, grouped with every column's lb in the key (a CPU barrier ends "numerical trouble" at both scalings) | iteration limit, 1,201 iterations | Optimal, 1,050 iterations, 1,330 s; rows met to 2.8e-7 |
+
+Seven of eight. In year I the split is again at its limit: at iteration 251 the primal residual
+(1e-4) sits on the pieces of the split row alone (704 rows over 1e-6, the rest of the model at 1e-15), and rows
+that are not tight carry duals of 1e9. The model has no new structure there; a CPU barrier solves the same model
+(Gurobi, no crossover: 315 iterations, 53 min). The many-piece route is a route for most years that fail
+unsplit, not for all.
+
+The many-piece solutions agree with a CPU barrier on the same models (Gurobi, the GHG row whole, no crossover; the
+GPU objective brought to the model's unit: the presolve's offset and the fixed columns' constant taken off):
+
+| year | GPU, 16,384 pieces (E: unsplit) | CPU barrier (rows met to) | difference |
+|---|---|---|---|
+| C | 1,567.96 | 1,568.73 (3.2e-3; 704 iterations, 3.1 h on 32 threads) | 4.9e-4 |
+| G | 45,119.63 | 45,122.52 (9.6e-4; 816 iterations, 4.1 h on 32 threads) | 6e-5 |
+| E | 24,065.61 | 24,074.22 (2.5e-2) | 4e-4 |
+| F | 20,282.33 | 20,229.18 (4.4e-2) | 2.6e-3 |
+| H | 19,740.76 | 19,744.98 (2.3e-2) | 2e-4 |
+| J | 21,210.16 | 21,209.23 (9.4e-2) | 4e-5 |
+| K | −77,831.43 | −77,832.12 (2.4e-2) | 9e-6 |
+
+In year F the GPU point is the better of the two (rows met to 2.1e-8).
+
+---
+
+## 20261205 — On the GPU the GHG rows are the trouble twice over: fixed columns left by presolve (cured by taking them out), and cuOpt's normal equations next to the wide ag GHG row (not cured; solved by leaving slack GHG rows out and checking them)
+
+### TL;DR
+
+- **Fixed columns (section 10 of 20261204) hold for every GHG year re-tested so far: four of four** RES1 years that
+  cuOpt had not solved directly now end Optimal in ~400 iterations once the columns with lb = ub are out — the model's
+  own, and those cuOpt's PSLP presolve fixes and leaves when the GHG row makes it run out of time (found by one short
+  first pass, taken out in the second).
+- **`col_builder` no longer builds a column whose ub is 0** (branch `debug_numerical`): a disabled non-ag land use and
+  an ag-management entry with ub 0 get no column, so the model carries no column fixed at 0. RES5, Gurobi, same
+  objective, fewer iterations (below). Columns fixed at a POSITIVE value (non-reversible ag management at lb = ub = 1,
+  near-fixed non-ag) are still built.
+- **A second, different failure** (a RES1 run with renewables and `GHG_EMISSIONS_LIMITS = 'low'`, 12.2 M × 16.1 M
+  grouped): from the first year that carries the two GHG rows, cuOpt 26.08 stops at iteration 0 with "Search
+  direction computation failed". By elimination the cause is the GHG rows — the ag row alone is enough — and nothing
+  done to the model with the rows in makes cuOpt finish (table below).
+- **What solves those years: the GHG rows as lazy rows.** Both rows are slack at the optimum (zero shadow price in the
+  CPU solution), so the model without them has the same optimum: solve without the rows of family `ghg`, evaluate
+  them at the returned point; both met → the full model's optimum, exactly. 2025: Optimal in 484 iterations, **791 s
+  on the GPU against 12,933 s for the CPU barrier** (NumericFocus 2), every row of the model as built met to 9.9e-7.
+  A year whose GHG row binds is not solved on the GPU by this.
+- **A year whose GHG row binds, and that the two passes do not solve** (`GHG_high_BIO_high_CUT_50_SSP126` 2042: with
+  every fixed column out the barrier still fails at iteration 0, the first failure's class; both CPU rungs ended
+  Sub-optimal): the price search — the GHG row out of the model, its price in the objective, bisected — with the fixed
+  columns out of every solve: 10 cuOpt solves, every one Optimal in 295–313 s (410–504 iterations), the mix of the two
+  bracket points on the cap, loss bound 4.9e-5 of the objective, 254 AUD/tCO2e, 4,760 s in all. So the GHG row never
+  has to be inside a cuOpt model: slack → left out and checked; binding → priced and bisected.
+- **In the run itself the next year went through this way**: cuOpt Optimal in 499 iterations (631 s), both left-out
+  GHG rows met, then the push to a vertex on the WHOLE model, GHG rows in (186 s, 1.42 M simplex iterations; both rows
+  at a zero shadow price at the vertex), objective 8,907.44. A year is ~55 min (build ~35, cuOpt ~11, push ~3); the
+  CPU barrier at NumericFocus 2 had spent 2 h 50 min on that year and diverged.
+
+### 1. Four GHG years, RES1, L40S, cuOpt 26.08: two passes
+
+Pass 1 = PSLP and one iteration, to read which columns presolve leaves fixed; pass 2 = the model without them and
+without the model's own fixed columns.
+
+| Run, year | Before | Columns PSLP left fixed | Pass 2 | Iterations | Pass 1 (s) | Pass 2 (s): PSLP / barrier |
+|---|---|---|---|---|---|---|
+| `GHG_high_BIO_off_CUT_50` 2041 | reached the optimum, never stopped | 357 | Optimal | 408 | 490 | 683: 324 / 279 |
+| `GHG_high_BIO_off_CUT_50` 2042 | price search at its time limit | 359 | Optimal | 385 | 534 | 692: 365 / 253 |
+| `GHG_high_BIO_high_CUT_50` 2044 | price search at its time limit | 548 | Optimal | 412 | 646 | 1,329: 747 / 434 |
+| `GHG_high_BIO_high_CUT_50_SSP126` 2036 | numerical error / time limit | 151 | Optimal | 391 | 891 | 697: 388 / 262 |
+
+The GHG row is in the model and at its cap in each. Half of the time is PSLP, twice.
+
+### 2. No column with ub = 0 (RES5, Gurobi barrier, a sanity check only)
+
+| Step | Columns before → after | Columns with ub = 0 | Objective before / after | Barrier iterations |
+|---|---|---|---|---|
+| 2010 → 2030 | 7,508,805 → 7,300,557 | 60,526 → 0 | −64,722.5581 / −64,722.5581 | 162 → 143 |
+| 2030 → 2035 | 7,136,896 → 6,952,628 | 56,525 → 0 | −34,640.6146 / −34,640.6148 | 250 → 212 |
+
+17,538 columns fixed at a positive value remain in both.
+
+The acceptance test, RES1 on the GPU (`GHG_high_BIO_off_CUT_50` 2042 from the same checkpoint, the two trees differing
+in the non-ag part of the change only — a disabled land use gets no column and no arc lands on it; L40S, two passes):
+
+| | Before | After |
+|---|---|---|
+| Columns of the full model | 93,414,666 | 91,790,258 |
+| Grouped model, rows × columns | 5,803,421 × 7,868,296 | 5,774,841 × 7,766,561 |
+| Blobs (32,839 distinct keys in both) | 191,908 | 192,752 |
+| Fixed columns of the grouped model | 131,521 | 32,119 (all at a positive value) |
+| Columns PSLP leaves fixed | 359 | 369 |
+| Pass 2 | Optimal, 385 iterations | Optimal, 387 iterations |
+| Pass 1 / pass 2 (s) | 534 / 692 | 550 / 627 |
+| Objective of the grouped model | 20,022.72 | 20,267.07 |
+
+The change is safe and the solve is the same; it does NOT remove the second pass — the columns PSLP fixes and leaves do
+not come from LUTO's zero-width columns. The objective differs by 1.2 %, more than the 0.2 % between this "before" and
+the run's own solve of the year (19,984.19). Not explained yet. Ruled out: a blob whose column is shut by one cell's
+ub = 0 (counted on the full 2041 space of this run: all 822,592 columns with ub = 0 are the disabled land use, in
+101,379 grouped columns where every cell's ub is 0; the ag-management columns have one ub per grouped column; only
+Riparian Plantings' ub differs inside a grouped column, by design). The blobs are not reproducible build to build (the
+SVD sketch is random), so the same year is being built again with the unchanged code to measure that spread.
+
+### 3. The second failure: cuOpt's normal equations next to the GHG rows
+
+The two rows in the failing year (solver units, after grouping and the row rescale):
+
+| Row | Entries | By block | Largest \|a\| | rhs |
+|---|---|---|---|---|
+| `ghg_ag_emissions_limit_ub` | 7,450,367 | ag 2.30 M (all +), non-ag 0.80 M (all +), ag management 4.35 M (all −) | 150 (322 entries over 10) | 6,665 |
+| `ghg_lulucf_emissions_limit_ub` | 3,911,516 | non-ag 1.41 M, ag management 1.57 M, ag → ag arcs 0.93 M (98.5 % of Σ\|a\|) | 33,872 | −29.5 |
+
+cuOpt's test (26.08, `cpp/src/barrier/barrier.cu`): after each solve of A·D⁻¹·Aᵀ·dy = h it fails when
+‖A·D⁻¹·Aᵀ·dy − h‖∞ > 1e4 — an absolute threshold; no refinement on that path; it scales columns, never rows.
+
+| Model (fixed columns out unless said) | Presolve | Result |
+|---|---|---|
+| as built, fixed columns in | off | fails at iteration 0 (residual 2.2e4) — the model, not presolve |
+| the 10 redundant renewable target rows out | off | fails at 0 |
+| both GHG rows out | off | clean (residual 0.48) |
+| the LULUCF row out, the ag row in | off | fails at 0 (2.2e4) |
+| dual starting point by least squares | off | fails at 0 |
+| both GHG rows × 1e-3 | off, 12 iterations | clean (0.58, then ~1e-2) |
+| both GHG rows × 1e-3 | PSLP (1,722 s) | residual grows every iteration, fails at 19; the next year: at 16 |
+| both GHG rows × 1e-3 | off, full solve | no failure, no convergence in 1,000 iterations (dual objective stuck) |
+| the presolved model minus the 148 columns PSLP left fixed | off | fails at 23 — not the fixed-column cause |
+| the same, augmented system (`CUOPT_AUGMENTED = 1`) | off | no failure in 188 iterations, 13.5 s an iteration (the CPU: 7.6 s); stopped |
+| **both GHG rows out, checked at the solution** | PSLP (94.5 s) | **Optimal, 484 iterations, 791 s**; objective 20,973.549 (CPU barrier 20,972.42, vertex 20,977.517); GHG ag 6,270 ≤ 6,665, LULUCF −8,783 ≤ −29.5 |
+| the same, the next year | PSLP (74.6 s) | **Optimal, 494 iterations, 832 s**; GHG ag 5,808 ≤ 6,204 (slack 6.4 %; the year before 5.9 %) |
+
+Not the cause, though they looked it:
+
+- the renewable target rows. They hold the model's largest entries (3.66e5): 10 of the 14 are redundant — the target
+  is already met by the existing capacity, rhs ≤ 0 on a `≥` row of positive entries — and the row rescale (geometric
+  mean of max|row| and |rhs|) blows a row with a near-zero rhs up. Bound propagation flags them redundant;
+  `BOUND_PROP_DROP_FAMILIES = []` keeps them. The same rows are in the years that solve.
+- the model's fixed columns (252,851 here: non-ag 199,470 at 0, 38,006 at a positive value; ag management 15,375 at a
+  positive value).
+- the LULUCF row's clearing arcs.
+
+Tested and ruled out as the mechanism: the GHG row being nearly a combination of the other rows (which would leave
+its Cholesky pivot as the remainder of a large cancellation). Its squared distance from the span of all other rows,
+relative to its own squared norm, in cuOpt's column scaling at unit weights (LSQR, 600 iterations): 0.29 for a year
+that solves with the row in, 0.30 for the year that fails at iteration 0, 0.05 for the renewables run's ag row — a
+generic row gives ~0.3, and the solving and the failing year do not differ.
+
+cuOpt's own settings do not move it either (the failing year's presolved model, presolve off): iterative refinement
+on / off, `CUOPT_DUALIZE = 1`, dense-column elimination off, ordering 0 / 1 — the same iteration-0 residual (1.00e4
+against ‖h‖ 6.7e5) every time, identical under two orderings, so not round-off of the factorisation; the same file
+with only the GHG row (6.25 M entries) dropped iterates cleanly. In the years that solve, that residual is under 1e-2.
+
+Open: why the normal equations break next to the ag GHG row (its entries are small; it is wide — it meets almost every
+other row); a year whose GHG row binds on the GPU (a price search on the binding row is the candidate); whether the
+GHG rows should be lazy in LUTO itself, as the biodiversity rows are under `BIO_ROW_GENERATION`.
+
 ## 20261204 — RES1 2040's barrier fails on the GHG row's transition (arc) entries: clipping them solves the year; splitting blobs brings every row's range under 1e6 and does not; the arcs are the lead
 
 ### TL;DR
@@ -41,6 +748,19 @@ Entries are in **descending date order** (newest first).
   t/ha), and **98.4 % of the GHG row's Σ|a| on 855 k ag → ag clearing arcs** (median 463 tCO2e/ha one-off, against
   0.17 t/ha a year on an ag node). The row's range is that per-hectare gap (~3 orders) times the blob area (~4 orders);
   splitting reaches only the second.
+- **On a vertex base (2041, section 9) the GHG row still holds cuOpt, in a different way**: it iterates to the
+  optimal value, then the dual infeasibility rises in float64 rounding steps and stalls at 0.75; without the row,
+  optimal in 151 s; with the blobs split to GHG entries ≤ 100, worse (67). cuOpt is not reproducible by default and
+  returns all zeros at an iteration limit (NVIDIA/cuopt#2395).
+
+- **The cause on the GPU is found (section 10): columns fixed at 0 (lb = ub) reaching the barrier.** cuOpt's PSLP
+  presolve fixes 357 ag-management columns at 0 and leaves them in the reduced model; a zero-width box drives their
+  two bound duals to ~1e18, their difference — the reduced cost — is lost to float64 rounding, and the dual
+  infeasibility never falls. The same 2041 model with those 357 taken out before the solve: **optimal in 407
+  iterations, 692 s, the GHG row in and at its cap**, every row of the full model met to 2.9e-8. LUTO's own fixed
+  columns (133,535) do the same when presolve is off (dual infeasibility 1.5e13). Not the size of the GHG entries:
+  the GHG row's 5.3 M entries make PSLP stop at its time limit (it finishes in 36 s without the row), and the columns
+  fixed in its last, cut pass are never deleted.
 
 ### The year and the setting
 
@@ -303,7 +1023,103 @@ Shares in [1e-6, 1e-4) in the stored solutions, year by year, of two runs (ag la
   then with the blob split and the arcs cleaned one at a time.
 - The runs: every year solved with Crossover 0 is being solved again with crossover, from each run's first such year.
 
+### 9. On a vertex base: the GHG row on the GPU
+
+The year: `GHG_high_BIO_off_CUT_50` 2041 (base 2040, solved by the price search and crossover: 19 sliver arcs, not
+10.3 M). Grouped as the run groups it: 195,441 blobs, 5.93 M rows × 8.04 M columns, 37.1 M nnz. cuOpt 26.08 as the
+runs call it (PSLP presolve, barrier, no crossover, primal 1e-6 relative / 1e-3 absolute, dual 1e-2, gap 1e-5, every
+arc bounded by the source-cap rows: 2,293,963 columns; no column left with ub = inf).
+
+| test | model | result |
+|---|---|---|
+| 1 | as grouped, GHG row kept | presolve 383 s; primal and dual feasible by iteration 100, the objective at 23,659.7 (the run's value) by ~420, then the dual infeasibility rises — 0.023, 0.047, 0.14, 0.28, 0.375, 0.56, 0.75 — and stays at 0.75 to iteration 1,691 (stopped) |
+| 2 | GHG row taken out | **optimal**, 324 iterations, 151 s (presolve ~100 s); against the model as built only the GHG row is violated, by 26.2 Mt |
+| 3 | blobs split so that every GHG entry is ≤ 100 in solver units (3,507 blobs cut; 211,882 blobs, +6 % rows / columns / nnz), nothing dropped | the same as test 1, later and larger: objective at 24,543.5 by ~500 (finer blobs), dual infeasibility 0.066 → 50.4 → 67.2 from 510, stopped at 870 |
+
+- The GHG row is what holds the barrier (test 2), and not by the size of its entries (test 3: capped at 100, worse).
+- The rise comes in steps of 3/128 (test 1): float64 rounding of numbers near 1e14 — some reduced costs grow without
+  bound while the objective is already optimal. A dual tolerance would not help: the value does not move.
+- Earlier records failed at iteration 0 or 1 with the row in (20261119, 20261126, the 2040 model above). This year, on
+  a vertex base with the arcs bounded, iterates to the optimal value: the slivers or the missing arc bounds were part of
+  those failures; which, is not separated.
+- GHG entries by column block (test 1's model, solver units): ag → ag arcs up to 1,435 (the one-off clearing release),
+  non-ag 25.6, ag-management 4.1, ag 3.3; columns with ub − lb < 1e-5: non-ag 115,466, ag-management 18,085, arcs 19.
+
+**Two behaviours of cuOpt met on the way.**
+
+- **Not reproducible by default**: the same model and settings, run twice, agree exactly for 3 iterations, differ in
+  the 13th digit at 5 and in the 3rd by 150 (the second run of test 1 reached 0.0176 at 460, not 0.75). A rerun is
+  another path. `CUOPT_CUDSS_DETERMINISTIC` makes it one path but costs 16× (7.4 s an iteration against 0.45).
+- **No point at an iteration limit** — x, y and the reduced costs all zero, the objectives NaN, presolve on or off,
+  on 26.08 and 26.10.1; `CUOPT_SOLUTION_FILE` writes only `Status: Infeasible`. Reported as NVIDIA/cuopt#2395. A loose
+  tolerance cannot stand in for the stop either: the dual tolerances are capped at 0.1 and the barrier did not stop
+  at 0.1 / gap 1e-7 by iteration 813.
+
 ---
+
+### 10. The cause: fixed columns in the barrier (2041, the GPU)
+
+Section 9's year and model (`GHG_high_BIO_off_CUT_50` 2041, grouped, 5.93 M × 8.04 M), cuOpt 26.08, the runs'
+settings.
+
+**Where the dual infeasibility sits** (iterations 380 to 520). All of the dual infeasibility sits on 357 columns of the presolved model with lb = ub = 0;
+on the other 8.6 M columns it stays at ~2e-6 throughout. A barrier keeps every column strictly inside its box; on a
+box of width zero x goes to the bound from inside and both bound duals z and v grow as μ / x without limit. The column
+needs a reduced cost d = (v − z) · colnorm of ~0.55 (scaled):
+
+| Iteration | z, v | float64 spacing at that size | z − v |
+|---|---|---|---|
+| 380 | 6.8e12 | 0.001 | 0.557 |
+| 433 | 5.8e15 | 1 | 0 or 1 |
+| 440 | 7.9e16 | 16 | 0 |
+| 520 | 2.5e18 | 512 | 0 |
+
+From ~433 the reduced cost is lost to rounding, the dual residual on these columns rises in steps of the spacing (the
+3/128 steps of section 9), and cuOpt, which counts them in its stopping test, never stops.
+
+**The A / B** (2041; objective without the presolve offset):
+
+| Model | Result |
+|---|---|
+| as built, PSLP presolve (the runs' setting) | stalls from ~430 |
+| the presolved model without its 357 fixed columns (they are 0: no rhs change), presolve off | **optimal, 412 iterations, 287 s** |
+| as built, LUTO's own 133,535 fixed columns moved to the rhs, PSLP | presolved to the identical model, the same 357 fixed columns, the same stall |
+| as built, the 357 set to 0 and taken out, PSLP | **optimal, 407 iterations, 692 s** (PSLP ~5 min); PSLP leaves no fixed column; objective 23,658.09 (primal = dual); every row of the full model met to 2.9e-8, the GHG row at its cap |
+| as built, PaPILO presolve (`CUOPT_PRESOLVE` 1) | no fixed column left, but the barrier oscillates (primal 23,660 vs dual 37,836 at 851): stopped |
+| as built, presolve off (LUTO's fixed columns in) | dual infeasibility 1.5e13 by iteration 525: stopped |
+| as built, LUTO's fixed columns moved to the rhs, presolve off | first `PrimalInfeasible` in 16 s: 12,211 non-ag node-balance rows are left empty, 4 of them with a constant up to 2.9e-8 (below); with those rows dropped, the dual infeasibility stays at 2e-10 but the dual objective closes slowly (1.3e6 against 2.9e4 at 650) |
+
+**The 357.** All are identified in the model as built. Every one is an **ag-management column, built with lb 0 and ub 1**: Asparagopsis on land uses 1, 6, 14 (164 +
+18 + 13), HIR - Sheep on 15 (65), HIR - Beef on 2 (44), Precision Agriculture / AgTech EI / Biochar on 8, 16, 17, 24.
+Each sits on an ag column that holds nothing in the base year and is reached by one ag → ag arc whose transition
+cost is far above its revenue (median −5.8 against +0.02). No single row bounds them below 1 (bound propagation over
+the box): the 0 is presolve's decision at an optimum, not a bound LUTO could have set. PSLP normally deletes a column
+it fixes; cuOpt 26.08 builds PSLP v0.0.8 and passes it a time limit, and every 2041 run prints `Maximum time limit
+of 60.00 seconds reached.` before `PSLP Presolved problem`. Which reductions are cut short, and so which fixed
+columns survive, depends on where the limit falls: the run without the 357 hit the limit too and left none.
+**The GHG row is what makes PSLP run out of time**: without it the same model presolves in 36 s, without reaching the
+limit, to 2.81 M × 4.67 M with no fixed column; with it every run (five) is cut at the limit and stops at 3.60 M ×
+5.58 M. One row with 5.3 M entries — nearly every column — makes each reduction that touches a column rewrite it.
+That is the link between the GHG row and the stall: the row's size, through presolve, not its coefficients through
+the barrier.
+
+**LUTO's own fixed columns** (2041, grouped; PSLP removes all of them, but with presolve off they break the barrier
+as the 357 do; `luto/solvers/col_builder.py`):
+
+| Where | Columns | Value |
+|---|---|---|
+| `nonag_space`: a disabled non-ag land use keeps its columns at lb = ub = 0 (for node balance and source cap) | BECCS 101,379 | 0 |
+| `get_cols` § 2 `near_fixed`: an irreversible non-ag land use's lb within 1e-6 of its ub is set to the ub (20261126) | Riparian 12,549, other plantings 1,522 | the base share |
+| `am_space`: a non-reversible option whose last adoption is the full share: lb = ub = 1 | HIR - Beef 10,430, HIR - Sheep 7,655 | 1 |
+
+The `near_fixed` columns are fixed at their float32 ub, while the node-balance constant (`base`) of the same cell
+differs by up to 2.9e-8: with the column moved to the rhs the row reads 0 = 2.9e-8. (The 2.9e-8 is also the largest
+row violation of the optimal solution above: the same rows.)
+
+**What follows.** Neither LUTO's fixed columns nor presolve's may reach the barrier. LUTO can remove its own before the
+solve (a fixed column is a constant: rhs −= A[:, F] · lb[F], and a row left empty is checked and dropped). What
+PSLP fixes is not known before the solve; until a fix in cuOpt, the GPU route takes them out by a presolve-only pass
+and a second solve. The failing years of the other runs are being re-tested the same way.
 
 ## 20261203 — neither the variable in hectares nor zeroing the objective's coefficients under 100 AUD makes the hard RES1 years solvable; 2037 is no test bed (it solves unchanged here)
 

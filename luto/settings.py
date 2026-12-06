@@ -945,7 +945,7 @@ LULUCF, each against its own series in input/Nick_build/ghg_targets/ (NIR 2024 h
 built outside LUTO). In the other years the series are benchmarks, reported in
 GHG_emissions_split_<yr>.csv but not imposed. 'off' adds no GHG row.
 The GHG rows are what fails the barrier on hard RES1 years, CPU and GPU: docs/FINDINGS.md, 20261123 ('RES1 years that
-fail in barrier'), 20261204.
+fail in barrier'), 20261204, 20261205 (the two GHG entries), 20261206, 20261207.
 
 Historical `GHG_EMISSIONS_LIMITS` options (targets from the retired GHG_targets.xlsx):
 - (deprecated) Assuming agriculture is responsible to sequester 100% of the carbon emissions
