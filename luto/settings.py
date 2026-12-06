@@ -827,6 +827,7 @@ and agricultural management combination in all subsequent years.
 
 WARNING: changing to False will result in 'locking in' land uses on cells that utilise the agricultural management option for
 the rest of the simulation. This may be an unintended side effect.
+An ag source held whole by an irreversible option builds no arcs: docs/FINDINGS.md, 20261205 ('one sliver ag source').
 """
 
 

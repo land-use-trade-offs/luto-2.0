@@ -120,6 +120,10 @@ def get_cols(data: Data, base_year: int) -> tuple[xr.Dataset, ColSupport]:
     valid_nonag_rk, nonag_cols   = nonag_space(feasible_nonag_rk, trans_lb_nonag_rk, trans_ub_nonag_rk, dvar_base_nonag_rk)
     am_cols                      = am_space(data, feasible_ag_mrj, mask_gbf2_solar, mask_gbf2_wind, trans_lb_ag_man_mrj)
 
+    # an ag source held whole by a non-reversible ag management builds no arcs (its sliver room stalls cuOpt's barrier;
+    # FINDINGS 20261205, 'one sliver ag source')
+    drop_arcs_of_pinned_sources(valid_ag2ag, valid_ag2nonag, trans_source_ag, am_cols, dvar_base_ag_mrj)
+
     ag2ag_cols                   = ag2ag_space(valid_ag2ag, trans_source_ag)              # each source carries its own cells: local_r -> the global cell
     ag2nonag_cols                = ag2nonag_space(valid_ag2nonag, trans_source_ag)
     nonag2ag_cols                = nonag2ag_space(valid_nonag2ag, trans_source_nonag)
@@ -378,6 +382,24 @@ def am_space(data: Data, feasible_ag_mrj: np.ndarray, mask_gbf2_solar: np.ndarra
         lb=lb_smr[slot, m, r],                                                         # attribute: the base-year adoption for non-reversible options, else 0
         ub=ub_smr[slot, m, r],                                                         # 1, or the base-year adoption when settings.AG_MANAGEMENT_ADOPTION_ABOVE_BASE is False
     )
+
+
+def drop_arcs_of_pinned_sources(valid_ag2ag: dict, valid_ag2nonag: dict, trans_source_ag: dict, am_cols: dict, dvar_base_ag_mrj: np.ndarray) -> None:
+    """Switch off, in place, the arcs out of every ag source whose largest am lb is within ``FEASIBILITY_TOLERANCE * 10``
+    of its base (FINDINGS 20261205, 'one sliver ag source', section 4)."""
+    locked_ag_mrj = np.zeros_like(dvar_base_ag_mrj)                                    # (lm, cell, lu): the share of each ag entry its am columns lock in
+    np.maximum.at(locked_ag_mrj, (am_cols['m'], am_cols['cell'], am_cols['j']), am_cols['lb'])
+    pinned_ag_mrj = (locked_ag_mrj > 0) & (dvar_base_ag_mrj - locked_ag_mrj < settings.FEASIBILITY_TOLERANCE * 10)
+
+    sources, arcs = 0, 0
+    for (from_m, from_j), src_cells in trans_source_ag.items():
+        pinned = pinned_ag_mrj[from_m, src_cells, from_j]                             # the source's cells where it is held whole
+        to_ag, to_nonag = valid_ag2ag[(from_m, from_j)], valid_ag2nonag[(from_m, from_j)]
+        sources += int((to_ag[:, pinned, :].any(axis=(0, 2)) | to_nonag[pinned, :].any(axis=1)).sum())
+        arcs += int(to_ag[:, pinned, :].sum()) + int(to_nonag[pinned, :].sum())
+        to_ag[:, pinned, :] = False
+        to_nonag[pinned, :] = False
+    print(f'└── Ag sources held whole by an ag-management lower bound: {sources:,} sources, {arcs:,} arcs not built', flush=True)
 
 
 def ag2ag_space(valid_ag2ag: dict, trans_source_ag: dict) -> dict:
