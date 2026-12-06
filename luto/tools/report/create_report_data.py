@@ -378,7 +378,9 @@ def save_report_data(raw_data_dir:str):
     """
     # Set the save directory
     SAVE_DIR = f'{raw_data_dir}/DATA_REPORT/data'
-    years = sorted(settings.SIM_YEARS)
+    # The years the run wrote (an out_<year> folder): a run whose year fails to solve still writes and reports the
+    # years before it, and the report's year sliders must not offer the years it never reached.
+    years = sorted(year for year in settings.SIM_YEARS if (Path(raw_data_dir) / f'out_{year}').is_dir())
 
     # Create the directory if it does not exist
     if not Path(SAVE_DIR).exists():
