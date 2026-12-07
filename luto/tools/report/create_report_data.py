@@ -2471,6 +2471,7 @@ def process_transition_data(files, SAVE_DIR):
 
     trans_start_end_df = (
         pd.read_csv(start_end_file['path'])
+        .query('abs(`Area (ha)`) > 1', engine='python')     # display cut: rows of 1 ha or less not shown (the writer cut them before 2026-12-08)
         .replace(RENAME_AM_NON_AG)
         .infer_objects(copy=False)
         .round({'Area (ha)': 2})

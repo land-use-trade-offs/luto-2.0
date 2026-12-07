@@ -115,7 +115,6 @@ MAX_CELL_MAGNITUDE = {
     'biodiversity_GBF4_SNES':   {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
     'biodiversity_GBF4_ECNES':  {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
     'biodiversity_GBF8':        {'ag': [], 'non_ag': [], 'am': []},
-    'transition_area':          {'ag2ag': [], 'ag2non_ag': []},
 }
 
 
@@ -1927,218 +1926,160 @@ def write_transition_nonag2ag(data: Data, yr_cal, path, yr_cal_sim_pre=None):
 
 
 
-def write_area_transition_start_end(data: Data, path, yr_cal_end):
-    """Cumulative start→end area transition (YR_CAL_BASE → yr_cal_end) from CHAINED per-period flows.
+def write_area_transition_start_end(data: Data, path: str | Path, yr_cal_end: int) -> str:
+    """Cumulative start -> end area transition (YR_CAL_BASE -> yr_cal_end) from the CHAINED per-period flows.
 
-    The solved per-period delta dicts (`data.delta_dvars_ag2ag/_ag2nonag/_nonag2ag`) are composed
-    per cell as a Markov chain over land pools (ag pools = (lm, lu); non-ag pools = k):
-    an attribution matrix A[cell, start_pool, current_pool] starts as the base-year composition and
-    is forward-propagated period by period — off-diagonal moves are `D / base` fractions of the pool
-    (all outflows of a period read the pre-period state, honouring the solver's no-pass-through
-    source cap), the diagonal keeps the stay remainder. Multi-hop paths (e.g. Beef→Sheep→EP, or
-    Destocked land returning to ag) therefore resolve to their TRUE start→end pairs — replacing the
-    old `dvar_start × dvar_end` composition cross-product, which attributed area by independence.
+    The land of a cell that starts in an ag pool ((lm, lu)) is followed period by period through the solved flows
+    (data.delta_dvars_ag2ag / _ag2nonag / _nonag2ag) as a Markov chain over the pools (ag (lm, lu), non-ag k): in each
+    period a pool sends the fraction D / base of what it holds to each target, every outflow reading the pre-period
+    state (the solver's no-pass-through source cap), and keeps the rest. Multi-hop paths (Beef -> Sheep -> EP, or
+    Destocked land returning to ag) therefore resolve to their true start -> end pairs. Exact up to within-pool
+    fungibility (land inside one (cell, lm, lu) pool is indistinguishable, inherent to the model).
 
-    No annualisation: this is a cumulative area over the whole horizon, so `gap` does not apply.
-    Exact up to within-pool fungibility (land units inside one (cell, lm, lu) pool are
-    indistinguishable — inherent to the model).
-    See docs/FINDINGS.md, 20260702.
-    """
+    Sparse: the chain is a list of (cell, start pool, current pool, share) entries, never a (cell, pool, pool) array; a
+    cell holds a few of them. No annualisation (a cumulative area over the horizon).
+    Writes transition_matrix_start_end.csv (per NRM region and AUSTRALIA; ag -> ag and ag -> non-ag rows, 'ALL' over
+    each dim) and the two layer files with an AUSTRALIA row. Every non-zero row and layer: the report cuts.
+    See docs/FINDINGS.md, 20260702."""
+    path = Path(path)
+    n_ag_pools = data.NLMS * data.N_AG_LUS                                   # ag pool = lm * N_AG_LUS + lu; non-ag pool = n_ag_pools + k
+    n_pools = n_ag_pools + len(data.NON_AGRICULTURAL_LANDUSES)
 
-    yr_cal_start = data.YR_CAL_BASE
-    years = [y for y in sorted(data.lumaps.keys()) if y <= yr_cal_end]
-    chunk_size = min(settings.WRITE_CHUNK_SIZE, data.NCELLS)
+    # ── Start: every ag share of the base year, as (cell, start pool, current pool = start pool, share) ──
+    ag_base = data.ag_dvars[data.YR_CAL_BASE]                               # read once: every read of a SparseYears builds the year's dense arrays
+    start_m, cell, start_j = np.nonzero(ag_base)
+    start = (start_m * data.N_AG_LUS + start_j).astype(np.int64)
+    current = start.copy()
+    share = ag_base[start_m, cell, start_j].astype(np.float64)
+    del ag_base
 
-    lm_names    = list(data.LANDMANS)
-    ag_names    = list(data.AGRICULTURAL_LANDUSES)
-    nonag_names = list(data.NON_AGRICULTURAL_LANDUSES)
-    N_AG, NLMS  = data.N_AG_LUS, data.NLMS
-    NPOOL_AG    = NLMS * N_AG
-    NPOOL       = NPOOL_AG + len(nonag_names)
-    ag_pool     = lambda m, j: m * N_AG + j          # noqa: E731
-    nonag_pool  = lambda k: NPOOL_AG + k             # noqa: E731
-
-    # ── Per-period flow specs: {from_pool: [(to_pool, cells, frac), ...]} with frac = D / base ──
-    period_flows = []
+    years = [year for year in sorted(data.lumaps) if year <= yr_cal_end]
     for yr_prev, yr in zip(years[:-1], years[1:]):
-        flows = {}
+        # The period's solution, each array read once (as ag_base above)
+        ag_prev = data.ag_dvars[yr_prev]
+        non_ag_prev = data.non_ag_dvars[yr_prev]
+        delta_ag2ag = data.delta_dvars_ag2ag[yr]
+        delta_ag2nonag = data.delta_dvars_ag2nonag[yr]
+        delta_nonag2ag = data.delta_dvars_nonag2ag[yr]
 
-        def _add(from_pool, to_pool, cells, vals, base_vals):
-            nz = vals > 0
-            if not nz.any():
-                return
-            frac = np.minimum(vals[nz] / base_vals[nz], 1.0).astype(np.float32)
-            flows.setdefault(from_pool, []).append((to_pool, cells[nz], frac))
+        # The period's flows, (cell, from pool, to pool, fraction of the from pool moved), every positive delta
+        flow_parts = [(np.zeros(0, np.int64),) * 3 + (np.zeros(0),)]
+        for (from_m, from_j), cells in ag_transitions.get_base_dvar_mj_cell_map(data, yr_prev).items():
+            base = ag_prev[from_m, cells, from_j]
+            to_m, r, to_j = np.nonzero(delta_ag2ag[(from_m, from_j)] > 0)
+            flow_parts.append((
+                cells[r],
+                np.full(r.size, from_m * data.N_AG_LUS + from_j),
+                to_m * data.N_AG_LUS + to_j,
+                delta_ag2ag[(from_m, from_j)][to_m, r, to_j] / base[r],
+            ))
+            r, to_k = np.nonzero(delta_ag2nonag[(from_m, from_j)] > 0)
+            flow_parts.append((
+                cells[r],
+                np.full(r.size, from_m * data.N_AG_LUS + from_j),
+                n_ag_pools + to_k,
+                delta_ag2nonag[(from_m, from_j)][r, to_k] / base[r],
+            ))
+        for from_k, cells in non_ag_transitions.get_base_nonag_dvar_k_cell_map(data, yr_prev).items():
+            base = non_ag_prev[cells, from_k]
+            to_m, r, to_j = np.nonzero(delta_nonag2ag[from_k] > 0)
+            flow_parts.append((
+                cells[r],
+                np.full(r.size, n_ag_pools + from_k),
+                to_m * data.N_AG_LUS + to_j,
+                delta_nonag2ag[from_k][to_m, r, to_j] / base[r],
+            ))
+        del ag_prev, non_ag_prev, delta_ag2ag, delta_ag2nonag, delta_nonag2ag
+        flow_cell, flow_from, flow_to, fraction = (np.concatenate(part) for part in zip(*flow_parts))
+        fraction = np.minimum(fraction, 1.0)
 
-        base_ag, base_nonag = data.ag_dvars[yr_prev], data.non_ag_dvars[yr_prev]
-        mj_cell_map = ag_transitions.get_base_dvar_mj_cell_map(data, yr_prev)
-        k_cell_map  = non_ag_transitions.get_base_nonag_dvar_k_cell_map(data, yr_prev)
-        D_a2a = data.delta_dvars_ag2ag[yr]
-        D_a2n = data.delta_dvars_ag2nonag[yr]
-        D_n2a = data.delta_dvars_nonag2ag[yr]
+        # Join every entry to the flows out of its (cell, current pool): the flows sorted by that key, each entry
+        # takes the run [first, last) of its key
+        flow_key = flow_cell * n_pools + flow_from
+        order = np.argsort(flow_key, kind='stable')
+        flow_key, flow_to, fraction = flow_key[order], flow_to[order], fraction[order]
+        entry_key = cell * n_pools + current
+        first = np.searchsorted(flow_key, entry_key, 'left')
+        last = np.searchsorted(flow_key, entry_key, 'right')
+        n_out = last - first
+        moving = np.repeat(np.arange(entry_key.size), n_out)                            # an entry once per flow out of it
+        flow_at = np.arange(n_out.sum()) - np.repeat(np.cumsum(n_out) - n_out, n_out) + np.repeat(first, n_out)
+        moved_out = np.bincount(moving, weights=fraction[flow_at], minlength=entry_key.size)
 
-        for (fm, fj), cells in mj_cell_map.items():
-            base = base_ag[fm, cells, fj]
-            d3, d2 = D_a2a[(fm, fj)], D_a2n[(fm, fj)]
-            for to_m in range(NLMS):
-                for to_j in range(N_AG):
-                    _add(ag_pool(fm, fj), ag_pool(to_m, to_j), cells, d3[to_m, :, to_j], base)
-            for k in range(len(nonag_names)):
-                _add(ag_pool(fm, fj), nonag_pool(k), cells, d2[:, k], base)
-        for fk, cells in k_cell_map.items():
-            base = base_nonag[cells, fk]
-            d3 = D_n2a[fk]
-            for to_m in range(NLMS):
-                for to_j in range(N_AG):
-                    _add(nonag_pool(fk), ag_pool(to_m, to_j), cells, d3[to_m, :, to_j], base)
-        period_flows.append(flows)
+        # The new state: what each entry keeps, then what moves to each target; equal (cell, start, current) summed
+        cell = np.concatenate([cell, cell[moving]])
+        start = np.concatenate([start, start[moving]])
+        current = np.concatenate([current, flow_to[flow_at]])
+        share = np.concatenate([share * (1 - np.minimum(moved_out, 1.0)), share[moving] * fraction[flow_at]])
+        unique_keys, at = np.unique(np.ravel_multi_index([cell, start, current], (data.NCELLS, n_pools, n_pools)), return_inverse=True)
+        share = np.bincount(at, weights=share, minlength=unique_keys.size)
+        cell, start, current = np.unravel_index(unique_keys, (data.NCELLS, n_pools, n_pools))
+        kept = share != 0
+        cell, start, current, share = cell[kept], start[kept], current[kept], share[kept]
 
-    def _chained_blocks():
-        """Yield (cell_slice, A_block) — A[cell, start_pool, end_pool] after chaining all periods."""
-        start_ag, start_nonag = data.ag_dvars[yr_cal_start], data.non_ag_dvars[yr_cal_start]
-        for i in range(0, data.NCELLS, chunk_size):
-            sl = slice(i, min(i + chunk_size, data.NCELLS))
-            n = sl.stop - sl.start
-            A = np.zeros((n, NPOOL, NPOOL), dtype=np.float32)
-            for m in range(NLMS):
-                for j in range(N_AG):
-                    A[:, ag_pool(m, j), ag_pool(m, j)] = start_ag[m, sl, j]
-            for k in range(len(nonag_names)):
-                A[:, nonag_pool(k), nonag_pool(k)] = start_nonag[sl, k]
-            for flows in period_flows:
-                A_pre = A.copy()   # all outflows of a period read the pre-period state (no pass-through)
-                for from_pool, moves in flows.items():
-                    col = A_pre[:, :, from_pool]                          # (n, NPOOL)
-                    out_total = np.zeros(n, dtype=np.float32)
-                    for to_pool, cells, frac in moves:
-                        lo, hi = np.searchsorted(cells, (sl.start, sl.stop))
-                        if lo == hi:
-                            continue
-                        cl, fr = cells[lo:hi] - sl.start, frac[lo:hi]
-                        A[cl, :, to_pool] += col[cl] * fr[:, None]
-                        out_total[cl] += fr
-                    A[:, :, from_pool] -= col * np.minimum(out_total, 1.0)[:, None]
-            yield sl, A
-
-    # ── PASS 1: region sums → CSV + valid layers ──
-    uniq_regions, region_codes = np.unique(data.REGION_NRM_NAME, return_inverse=True)
-    pool_area_sums = np.zeros((len(uniq_regions), NPOOL, NPOOL), dtype=np.float64)
-    for sl, A in _chained_blocks():
-        np.add.at(pool_area_sums, region_codes[sl], A * data.REAL_AREA.values[sl][:, None, None])
-
-    def _leaf_rows(end_pools_are_ag: bool):
-        rows = []
-        e_range = range(NPOOL_AG) if end_pools_are_ag else range(NPOOL_AG, NPOOL)
-        for ri, reg in enumerate(uniq_regions):
-            block = pool_area_sums[ri]
-            for s in range(NPOOL_AG):                                    # From = ag pools (start-year composition)
-                for e in e_range:
-                    v = block[s, e]
-                    if abs(v) <= 0.01:                                   # match the old per-chunk > 0.01 filter
-                        continue
-                    to_ws, to_lu = (
-                        (lm_names[e // N_AG], ag_names[e % N_AG]) if end_pools_are_ag
-                        else ('dry', nonag_names[e - NPOOL_AG])
-                    )
-                    rows.append({'region': reg,
-                                 'From-water-supply': lm_names[s // N_AG], 'From-land-use': ag_names[s % N_AG],
-                                 'To-water-supply': to_ws, 'To-land-use': to_lu, 'Area (ha)': v})
-        return pd.DataFrame(rows, columns=['region', 'From-water-supply', 'From-land-use',
-                                           'To-water-supply', 'To-land-use', 'Area (ha)'])
-
-    dims4 = ['From-water-supply', 'From-land-use', 'To-water-supply', 'To-land-use']
-
-    def _lattice(leaf_df):
-        if leaf_df.empty:
-            return leaf_df
-        frames = []
-        for k in range(len(dims4) + 1):
-            for combo in combinations(dims4, k):
-                g = leaf_df.copy()
-                for c in combo:
-                    g[c] = 'ALL'
-                frames.append(g.groupby(['region'] + dims4, as_index=False)['Area (ha)'].sum())
-        return pd.concat(frames, ignore_index=True)
-
-    transition_ag2ag        = _lattice(_leaf_rows(end_pools_are_ag=True))
-    transition_ag2non_ag    = _lattice(_leaf_rows(end_pools_are_ag=False))
-    transition_ag2ag_AUS = (
-        transition_ag2ag.groupby(dims4, as_index=False)['Area (ha)'].sum()
-        .assign(region='AUSTRALIA')
-        .query('abs(`Area (ha)`) > 1', engine='python')  # Skip transitions under 1 ha at national level
+    # ── The end state as area Entries: ag -> ag and ag -> non-ag ──
+    area = (share * data.REAL_AREA.values[cell]).astype(np.float32)
+    to_ag = current < n_ag_pools
+    ag2ag = entries.Entries(
+        labels={
+            'From-water-supply': data.LANDMANS,
+            'From-land-use': data.AGRICULTURAL_LANDUSES,
+            'To-water-supply': data.LANDMANS,
+            'To-land-use': data.AGRICULTURAL_LANDUSES,
+        },
+        codes={
+            'From-water-supply': start[to_ag] // data.N_AG_LUS,
+            'From-land-use': start[to_ag] % data.N_AG_LUS,
+            'To-water-supply': current[to_ag] // data.N_AG_LUS,
+            'To-land-use': current[to_ag] % data.N_AG_LUS,
+        },
+        cell=cell[to_ag],
+        value=area[to_ag],
     )
-    transition_ag2non_ag_AUS = (
-        transition_ag2non_ag.groupby(dims4, as_index=False)['Area (ha)'].sum()
-        .assign(region='AUSTRALIA')
-        .query('abs(`Area (ha)`) > 1', engine='python')  # Skip transitions under 1 ha at national level
+    ag2nonag = entries.Entries(
+        labels={
+            'From-water-supply': data.LANDMANS,
+            'From-land-use': data.AGRICULTURAL_LANDUSES,
+            'To-water-supply': ['dry'],
+            'To-land-use': data.NON_AGRICULTURAL_LANDUSES,
+        },
+        codes={
+            'From-water-supply': start[~to_ag] // data.N_AG_LUS,
+            'From-land-use': start[~to_ag] % data.N_AG_LUS,
+            'To-water-supply': np.zeros((~to_ag).sum(), np.int64),
+            'To-land-use': current[~to_ag] - n_ag_pools,
+        },
+        cell=cell[~to_ag],
+        value=area[~to_ag],
     )
 
-    # Drop empty frames before concat (base year has no flows) to avoid the all-NA-column
-    # FutureWarning; guarantee a header-only CSV if everything is empty.
-    _cols = ['region'] + dims4 + ['Area (ha)']
-    _parts = [f for f in (transition_ag2ag, transition_ag2ag_AUS,
-                          transition_ag2non_ag, transition_ag2non_ag_AUS) if not f.empty]
-    combined = pd.concat(_parts, ignore_index=True) if _parts else pd.DataFrame(columns=_cols)
-    combined.infer_objects(copy=False
-        ).replace({'dry':'Dryland', 'irr':'Irrigated'}
-        ).to_csv(Path(path) / f'transition_matrix_start_end.csv', index=False)
-
-    # ── PASS 2: densify only the valid layers (all-'ALL' zero layer if none, e.g. base year) ──
-    dims3 = ['From-water-supply', 'From-land-use', 'To-land-use']
-    valid_layers_ag2ag = (
-        pd.MultiIndex.from_frame(transition_ag2ag_AUS[dims4].drop_duplicates()).sort_values()
-        if not transition_ag2ag_AUS.empty
-        else pd.MultiIndex.from_tuples([('ALL', 'ALL', 'ALL', 'ALL')], names=dims4)
-    )
-    valid_layers_ag2non_ag = (
-        pd.MultiIndex.from_frame(transition_ag2non_ag_AUS.query('`To-water-supply` == "dry"')[dims3].drop_duplicates()).sort_values()
-        if not transition_ag2non_ag_AUS.empty
-        else pd.MultiIndex.from_tuples([('ALL', 'ALL', 'ALL')], names=dims3)
+    # ── The table: per NRM region and AUSTRALIA, both families in one CSV ──
+    dims = list(ag2ag.labels)
+    tables = [
+        entries.region_table(flows, data, yr_cal_end, all_dims=dims, levels={'region_NRM': data.REGION_NRM_NAME})
+        for flows in (ag2ag, ag2nonag)
+    ]
+    (
+        pd.concat(tables, ignore_index=True)
+        .rename(columns={'Value': 'Area (ha)'})
+        [['region'] + dims + ['Area (ha)']]
+        .replace({'dry': 'Dryland', 'irr': 'Irrigated'})
+        .to_csv(path / 'transition_matrix_start_end.csv', index=False)
     )
 
-    def _pool_sel(ws, lu, ag_side: bool):
-        """Pool indices matching a (ws, lu) layer facet; 'ALL' spans the whole family."""
-        if ag_side:
-            ms = range(NLMS) if ws == 'ALL' else [lm_names.index(ws)]
-            js = range(N_AG) if lu == 'ALL' else [ag_names.index(lu)]
-            return [ag_pool(m, j) for m in ms for j in js]
-        ks = range(len(nonag_names)) if lu == 'ALL' else [nonag_names.index(lu)]
-        return [nonag_pool(k) for k in ks]
+    # ── The layers: those of the AUSTRALIA rows (ag -> non-ag without its single To-water-supply) ──
+    for flows, table, file_name in (
+        (ag2ag, tables[0], 'xr_transition_ag2ag_area_start_end.nc'),
+        (entries.sum_over(ag2nonag, 'To-water-supply'), tables[1].query('`To-water-supply` == "dry"'), 'xr_transition_area_ag2non_ag_start_end.nc'),
+    ):
+        layer_dims = list(flows.labels)
+        valid = pd.MultiIndex.from_frame(table.query('region == "AUSTRALIA"')[layer_dims]).sort_values()
+        if valid.empty:
+            save_layers(pd.MultiIndex.from_tuples([tuple(['ALL'] * len(layer_dims))], names=layer_dims), [np.zeros(data.NCELLS, np.float32)], data.NCELLS, path / file_name)
+        else:
+            save_layers(valid, entries.layers(flows, valid, data.NCELLS), data.NCELLS, path / file_name)
 
-    keys_a2a = list(valid_layers_ag2ag)
-    keys_a2n = list(valid_layers_ag2non_ag)
-    sel_a2a = [(_pool_sel(ws, lu, True), _pool_sel(tws, tlu, True)) for ws, lu, tws, tlu in keys_a2a]
-    sel_a2n = [(_pool_sel(ws, lu, True), _pool_sel(None, tlu, False)) for ws, lu, tlu in keys_a2n]
-
-    arr_a2a = np.zeros((data.NCELLS, len(keys_a2a)), dtype=np.float32)
-    arr_a2n = np.zeros((data.NCELLS, len(keys_a2n)), dtype=np.float32)
-    for sl, A in _chained_blocks():
-        area_block = A * data.REAL_AREA.values[sl][:, None, None]
-        for col_i, (s_ids, e_ids) in enumerate(sel_a2a):
-            arr_a2a[sl, col_i] = area_block[:, s_ids][:, :, e_ids].sum(axis=(1, 2))
-        for col_i, (s_ids, e_ids) in enumerate(sel_a2n):
-            arr_a2n[sl, col_i] = area_block[:, s_ids][:, :, e_ids].sum(axis=(1, 2))
-
-    xr_ag2ag_filtered_array = xr.DataArray(
-        arr_a2a, dims=['cell', 'layer'], coords={'cell': range(data.NCELLS)},
-    ).assign_coords(xr.Coordinates.from_pandas_multiindex(valid_layers_ag2ag, 'layer'))
-    save2nc(xr_ag2ag_filtered_array, Path(path) / f'xr_transition_ag2ag_area_start_end.nc')
-
-    xr_ag2non_ag_filtered_array = xr.DataArray(
-        arr_a2n, dims=['cell', 'layer'], coords={'cell': range(data.NCELLS)},
-    ).assign_coords(xr.Coordinates.from_pandas_multiindex(valid_layers_ag2non_ag, 'layer'))
-    save2nc(xr_ag2non_ag_filtered_array, Path(path) / f'xr_transition_area_ag2non_ag_start_end.nc')
-
-    # Record maximum cell magnitude for this transition period for later use in scaling the transition area in the visualization
-    def _minmax(arr):
-        return (float(arr.min()), float(arr.max())) if arr.size > 0 else (0.0, 0.0)
-
-    return (f"Area transition matrix written from year {data.YR_CAL_BASE} to {yr_cal_end}", {
-        'transition_area': {
-            'ag2ag':     _minmax(arr_a2a),
-            'ag2non_ag': _minmax(arr_a2n),
-        }
-    })
+    return f"Area transition matrix written from year {data.YR_CAL_BASE} to {yr_cal_end}"
 
 
 
