@@ -39,7 +39,7 @@ from luto import tools
 from luto.data import Data
 from luto.tools.report.create_report_layers import map2cells, safe_key, save_input_layers as save_input_report_layers, write_cell_index
 from luto.tools.report.data_tools import get_all_files
-from luto.tools.report.data_tools.parameters import RENAME_AM_NON_AG
+from luto.tools.report.data_tools.parameters import AG_LANDUSE, RENAME_AM_NON_AG
 
 import luto.economics.agricultural.quantity as ag_quantity
 import luto.economics.agricultural.revenue as ag_revenue
