@@ -30,7 +30,7 @@ import luto.settings as settings
 from luto.data import Data
 from luto.economics.agricultural.quantity import get_yield_pot, get_quantity, lvs_veg_types, get_quantity_renewable, get_exist_renewable_capacity, get_stubble_yield_pot
 from luto.economics.agricultural.ghg import get_savanna_burning_effect_g_mrj, get_beef_hir_effect_g_mrj, get_sheep_hir_effect_g_mrj
-from functools import lru_cache
+from luto import tools
 
 def get_rev_crop( data:Data         # Data object.
                 , lu           # Land use.
@@ -220,23 +220,26 @@ def get_rev_matrix(data:Data, lm, yr_idx):
     return r_rjs
 
 
-@lru_cache(maxsize=1)
+@tools.cache_last_call
 def get_rev_matrices(data:Data, yr_idx, aggregate:bool = True):
     """Return r_mrj matrix of revenue per cell as 3D Numpy array."""
 
-    # Concatenate the revenue from each land management into a single Multiindex DataFrame.
-    rev_rjms = pd.concat(
-        [get_rev_matrix(data, lm, yr_idx) for lm in data.LANDMANS], 
-        axis=1
-    )
-
     if not aggregate:
         # Concatenate the revenue from each land management into a single Multiindex DataFrame.
-        return rev_rjms
-    
-    df_jmr = rev_rjms.T.groupby(level=[0, 1]).sum()
-    arr_jmr = df_jmr.values.reshape(*(list(df_jmr.index.levshape) + [-1]))
-    return np.einsum('jmr->mrj', arr_jmr)
+        return pd.concat(
+            [get_rev_matrix(data, lm, yr_idx) for lm in data.LANDMANS],
+            axis=1,
+        )
+
+    # Every (lm, lu)'s sources summed in numpy, one land management's table at a time (a column at a time: no copy of
+    # the table, no transpose), in float32 (Jinzhu 2026-12-07: every array float32; float noise accepted)
+    r_mrj = np.zeros((data.NLMS, data.NCELLS, data.N_AG_LUS), np.float32)
+    for m, lm in enumerate(data.LANDMANS):
+        r_jr = np.zeros((data.N_AG_LUS, data.NCELLS), np.float32)
+        for (lu, _, _), column in get_rev_matrix(data, lm, yr_idx).items():
+            r_jr[data.DESC2AGLU[lu]] += column.to_numpy()
+        r_mrj[m] = r_jr.T
+    return r_mrj
 
 
 def get_asparagopsis_effect_r_mrj(data:Data, r_mrj, yr_idx):
@@ -462,6 +465,9 @@ def get_utility_solar_pv_effect_r_mrj(data: Data, r_mrj, yr_idx):
     if not settings.AG_MANAGEMENTS['Utility Solar PV']:
         return new_r_mrj
 
+    # The electricity revenue of each cell (MWh x its state's price) is the same for every land use: read once
+    electricity_revenue_r = get_quantity_renewable(data, 'Utility Solar PV', yr_idx) * data.get_renewable_price_r(data.SOLAR_PRICES, yr_cal)
+
     for lu_idx, lu in enumerate(land_uses):
 
         # Get Utility Solar PV's impact on agricultural revenue.
@@ -471,14 +477,7 @@ def get_utility_solar_pv_effect_r_mrj(data: Data, r_mrj, yr_idx):
         j = lu_codes[lu_idx]
         ag_revenue_delta = r_mrj[:, :, j] * (productivity * revenue_multiplier - 1)
 
-        quantity_mwh = get_quantity_renewable(data, 'Utility Solar PV', yr_idx)
-
-        price_map = data.get_renewable_price_r(data.SOLAR_PRICES, yr_cal)
-
-        rev_total = quantity_mwh.data * price_map
-
-        # Assign electricity revenue values
-        new_r_mrj[:, :, lu_idx] = ag_revenue_delta + rev_total[None, :]
+        new_r_mrj[:, :, lu_idx] = ag_revenue_delta + electricity_revenue_r[None, :]
 
     return new_r_mrj
 
@@ -498,6 +497,9 @@ def get_onshore_wind_effect_r_mrj(data: Data, r_mrj, yr_idx):
     if not settings.AG_MANAGEMENTS['Onshore Wind']:
         return new_r_mrj
 
+    # The electricity revenue of each cell (MWh x its state's price) is the same for every land use: read once
+    electricity_revenue_r = get_quantity_renewable(data, 'Onshore Wind', yr_idx) * data.get_renewable_price_r(data.WIND_PRICES, yr_cal)
+
     for lu_idx, lu in enumerate(land_uses):
 
         # Get Onshore Wind's impact on agricultural revenue.
@@ -513,14 +515,7 @@ def get_onshore_wind_effect_r_mrj(data: Data, r_mrj, yr_idx):
         j = lu_codes[lu_idx]
         ag_revenue_delta = r_mrj[:, :, j] * (productivity * revenue_multiplier - 1)
 
-        quantity_mwh = get_quantity_renewable(data, 'Onshore Wind', yr_idx)
-
-        price_map = data.get_renewable_price_r(data.WIND_PRICES, yr_cal)
-
-        rev_total = quantity_mwh.data * price_map
-
-        # Assign electricity revenue values
-        new_r_mrj[:, :, lu_idx] = ag_revenue_delta + rev_total[None, :]
+        new_r_mrj[:, :, lu_idx] = ag_revenue_delta + electricity_revenue_r[None, :]
 
     return new_r_mrj
 

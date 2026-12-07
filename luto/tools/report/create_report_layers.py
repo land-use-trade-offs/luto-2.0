@@ -1039,33 +1039,15 @@ def save_report_layer(raw_data_dir: str):
     #                    5) Economics                  #
     ####################################################
     
-    ecnomic_magnitudes_ag = (
-        *cell_magnitudes['Economics_ag']['ag_revenue'],
-        *cell_magnitudes['Economics_ag']['ag_cost'],
-        *cell_magnitudes['Economics_ag']['profit_ag']
-    )
-    ecnomic_magnitudes_nonag = (
-        *cell_magnitudes['Economics_am']['am_revenue'],
-        *cell_magnitudes['Economics_am']['am_cost'],
-        *cell_magnitudes['Economics_am']['am_profit']
-    )
-    ecnomic_magnitudes_am = (
-        *cell_magnitudes['Economics_non_ag']['non_ag_revenue'],
-        *cell_magnitudes['Economics_non_ag']['non_ag_cost'],
-        *cell_magnitudes['Economics_non_ag']['non_ag_profit']
-    )
-    economic_magnitudes_transition = (
-        *cell_magnitudes['Economics_ag']['ag2ag_cost'],
-        *cell_magnitudes['Economics_ag']['non_ag2ag_cost'],
-        # Am transition is all zeros (CAPEX moved to cost matrix), so excluded here
-        *cell_magnitudes['Economics_non_ag']['nonag2nonag_cost'],
-        *cell_magnitudes['Economics_non_ag']['ag2nonag_cost']
-    )
-    
-    economic_min_max_ag = (min(ecnomic_magnitudes_ag), max(ecnomic_magnitudes_ag))
-    economic_min_max_nonag = (min(ecnomic_magnitudes_nonag), max(ecnomic_magnitudes_nonag))
-    economic_min_max_am = (min(ecnomic_magnitudes_am), max(ecnomic_magnitudes_am))
-    economic_min_max_transition = (min(economic_magnitudes_transition), max(economic_magnitudes_transition))
+    economic_min_max_ag = value_range(files.query(
+        'base_name.isin(["xr_economics_ag_revenue", "xr_economics_ag_cost", "xr_economics_ag_profit"])'
+    ))
+    economic_min_max_am = value_range(files.query(
+        'base_name.isin(["xr_economics_am_revenue", "xr_economics_am_cost", "xr_economics_am_profit"])'
+    ))
+    economic_min_max_nonag = value_range(files.query(
+        'base_name.isin(["xr_economics_non_ag_revenue", "xr_economics_non_ag_cost", "xr_economics_non_ag_profit"])'
+    ))
 
     # ---------------- Profit ----------------
     profit_ag = files.query('base_name == "xr_economics_ag_profit"')
@@ -1081,8 +1063,7 @@ def save_report_layer(raw_data_dir: str):
     print('│   ├── Economics NonAg profit layer saved.')
 
     # Sum profit (Ag + Am + NonAg)
-    economic_magnitudes_sum = cell_magnitudes.get('Economics_sum', {}).get('sum_profit', [0.0, 0.0])
-    economic_min_max_sum = (min(economic_magnitudes_sum), max(economic_magnitudes_sum))
+    economic_min_max_sum = value_range(files.query('base_name == "xr_economics_sum_profit"'))
     profit_sum = files.query('base_name == "xr_economics_sum_profit"')
     get_map2json(profit_sum, None, economic_min_max_sum, f'{SAVE_DIR}/map_layers/map_economics_Sum_profit.js')
     print('│   ├── Economics Sum profit layer saved.')
@@ -1220,16 +1201,14 @@ def save_report_layer(raw_data_dir: str):
 
     # Transitions Cost (Ag2Ag)
     files_transition_cost_ag2ag = files.query('base_name == "xr_transition_ag2ag_cost"')
-    trans_cost_ag2ag_magnitudes = cell_magnitudes['Economics_ag']['ag2ag_cost']
-    trans_cost_ag2ag_min_max = (min(trans_cost_ag2ag_magnitudes), max(trans_cost_ag2ag_magnitudes))
+    trans_cost_ag2ag_min_max = value_range(files.query('base_name == "xr_economics_ag_transition_Ag2Ag"'))
     get_map2json(files_transition_cost_ag2ag, None, trans_cost_ag2ag_min_max, f'{SAVE_DIR}/map_layers/map_transition_cost_ag2ag.js')
     print('│   ├── Transition Cost (Ag2Ag) layer saved.')
 
 
     # Transitions Cost (Ag2NonAg)
     files_transition_cost_ag2nonag = files.query('base_name == "xr_transition_ag2nonag_cost"')
-    trans_cost_ag2nonag_magnitudes = cell_magnitudes['Economics_non_ag']['ag2nonag_cost']
-    trans_cost_ag2nonag_min_max = (min(trans_cost_ag2nonag_magnitudes), max(trans_cost_ag2nonag_magnitudes))
+    trans_cost_ag2nonag_min_max = value_range(files.query('base_name == "xr_economics_non_ag_transition_Ag2NonAg"'))
     get_map2json(files_transition_cost_ag2nonag, None, trans_cost_ag2nonag_min_max, f'{SAVE_DIR}/map_layers/map_transition_cost_ag2nonag.js')
     print('│   ├── Transition Cost (Ag2NonAg) layer saved.')
 

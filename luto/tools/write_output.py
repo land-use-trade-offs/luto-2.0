@@ -116,10 +116,6 @@ MAX_CELL_MAGNITUDE = {
     'biodiversity_GBF4_SNES':   {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
     'biodiversity_GBF4_ECNES':  {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
     'biodiversity_GBF8':        {'ag': [], 'non_ag': [], 'am': []},
-    'Economics_ag':             {'ag_revenue': [], 'ag_cost': [], 'ag2ag_cost': [], 'non_ag2ag_cost': [], 'profit_ag': []},
-    'Economics_am':             {'am_revenue': [], 'am_cost': [], 'am_profit': []},
-    'Economics_non_ag':         {'non_ag_revenue': [], 'non_ag_cost': [], 'nonag2nonag_cost': [], 'ag2nonag_cost': [], 'non_ag_profit': []},
-    'Economics_sum':            {'sum_profit': []},
     'renewable_energy':         [],
     'renewable_existing_dvar':  [],
     'transition_area':          {'ag2ag': [], 'ag2non_ag': []},
@@ -1043,527 +1039,355 @@ def write_quantity(data: Data, yr_cal: int, path: str | Path) -> str:
 
 # ── Economics ────────────────────────────────────────────────────────────────
 
-def write_economics(data: Data, yr_cal, path):
-    """Mixed annualisation: revenue/cost matrices (`get_rev_matrices`, `get_cost_matrices`,
-    existing-capacity OPEX/revenue) are already annual rates and are NOT divided by `gap`.
-    Transition-related terms (ag2ag / ag2nonag paid costs, existing-capacity CAPEX delta,
-    `nonag2nonag_mat`) represent a one-off cost incurred over the period since the previous
-    simulated year and ARE divided by `gap` to annualise.
+def write_economics(data: Data, yr_cal: int, path: str | Path) -> str:
+    """The year's revenue, cost, transition cost and profit (AUD a year) of every land use and management option: the
+    region tables (both region levels and AUSTRALIA), the map layers (the layers with an AUSTRALIA row) and the sum
+    profit per block.
 
-    Transition costs are the TRUE per-source flow costs `Σ_src cost[src]·D[src]` — the exact
-    quantities the solver charged — computed from the solved delta dicts
-    (`data.delta_dvars_ag2ag[yr_cal]` / `data.delta_dvars_ag2nonag[yr_cal]`, source-keyed with leaves
-    over each source's cells at the previous simulated year). They are absolute $ paid,
-    so they are NOT multiplied by any dvar downstream.
-    See docs/FINDINGS.md, 20260612.
-    """
+    Revenue and cost are annual rates (not divided by the gap). A transition's cost is one-off over the step since the
+    previous simulated year, divided by the gap: ag -> ag and ag -> non-ag are what the solver charged, Σ over sources
+    of cost[source] x the moved share D[source], computed only in the cells a move happened; non-ag -> ag is
+    write_transition_nonag2ag's (a zero layer here). A renewable option's generic ag-management revenue and cost are
+    replaced by its own: revenue = share x its revenue effect, 'Operating Cost' = share x its OPEX, 'Capital
+    expenditure' = (share now - share in the previous simulated year) x its CAPEX / gap; existing capacity counts at
+    lu 'Existing Capacity', lm 'dry' (its OPEX, its CAPEX change / gap, its MWh x the state's price)."""
+    path = Path(path)
     yr_idx = yr_cal - data.YR_CAL_BASE
-    gap = get_year_gap(data, yr_cal)  # annualise: divide period value matrices by this
+    gap = get_year_gap(data, yr_cal)
+    simulated_years = sorted(data.lumaps)
+    yr_cal_sim_pre = None if yr_cal == data.YR_CAL_BASE else simulated_years[simulated_years.index(yr_cal) - 1]
+    renewables = [option for option, enabled in settings.RENEWABLES_OPTIONS.items() if enabled]
 
-    if yr_idx == 0:
-        yr_cal_sim_pre = None; yr_idx_pre = None
-    else:
-        sy = sorted(data.lumaps.keys())
-        yr_cal_sim_pre = sy[sy.index(yr_cal) - 1]
-        yr_idx_pre = yr_cal_sim_pre - data.YR_CAL_BASE
+    def save_block(block, rename, columns, file_name, layer_dims, empty_layer):
+        """The region table (CSV: `columns` in order, then renamed) and the map file of `block`: the layers with an
+        AUSTRALIA row, or the one zero `empty_layer` when none has."""
+        table = entries.region_table(block, data, yr_cal, all_dims=list(block.labels))
+        (
+            table[columns]
+            .rename(columns=rename)
+            .replace({'dry': 'Dryland', 'irr': 'Irrigated'})
+            .to_csv(path / f'economics_{file_name}_{yr_cal}.csv', index=False)
+        )
+        if table.query('region == "AUSTRALIA"').empty:
+            save_layers(
+                pd.MultiIndex.from_tuples([empty_layer], names=layer_dims),
+                [np.zeros(data.NCELLS, np.float32)],
+                data.NCELLS,
+                path / f'xr_economics_{file_name}_{yr_cal}.nc',
+            )
+            return
+        valid = entries.australia_layers(table, layer_dims)
+        save_layers(
+            valid,
+            entries.layers(block, valid, data.NCELLS),
+            data.NCELLS,
+            path / f'xr_economics_{file_name}_{yr_cal}.nc',
+        )
 
+    def negative(block):
+        return block._replace(value=-block.value)
 
-    # ==================== Agricultural Economics ====================
+    # ── Agricultural: each share x the revenue / cost of every source of its (lm, lu) ──
+    ag = entries.ag_shares(data, yr_cal)
 
-    ag_dvar_mrj = (
-        chunk_unify_size(tools.ag_mrj_to_xr(data, data.ag_dvars[yr_cal]))
-        .assign_coords(region_state=('cell', data.REGION_STATE_NAME),
-                       region_NRM=('cell', data.REGION_NRM_NAME))
-    )
+    def by_source(coefficients):
+        """The shares x one land management's (cell x (lu, lm, source)) coefficient table: Entries over (lm, source, lu)."""
+        coefficients.columns.names = ['lu', 'lm', 'source']
+        lm_lu = pd.MultiIndex.from_tuples(
+            sorted({(lm, lu) for lu, lm, _ in coefficients.columns}),
+            names=['lm', 'lu'],
+        )
+        at_lm_lu = dict(zip(lm_lu, entries.layer_entries(ag, lm_lu)))
+        sources = list(coefficients.columns.get_level_values('source').unique())
+        parts = []
+        for (lu, lm, source), column in coefficients.items():
+            at = at_lm_lu[(lm, lu)]
+            parts.append((
+                ag.codes['lm'][at],
+                np.full(at.size, sources.index(source)),
+                ag.codes['lu'][at],
+                ag.cell[at],
+                ag.value[at] * column.values[ag.cell[at]],
+            ))
+        lm, source, lu, cell, value = (np.concatenate(field) for field in zip(*parts))
+        return entries.Entries(
+            labels={
+                'lm': data.LANDMANS,
+                'source': sources,
+                'lu': data.AGRICULTURAL_LANDUSES,
+            },
+            codes={
+                'lm': lm,
+                'source': source,
+                'lu': lu,
+            },
+            cell=cell,
+            value=value.astype(np.float32),
+        )
 
-    ag_rev_df = ag_revenue.get_rev_matrices(data, yr_idx, aggregate=False)
-    ag_cost_df = ag_cost.get_cost_matrices(data, yr_idx, aggregate=False)
-    ag_rev_df.columns.names = ag_cost_df.columns.names = ['lu', 'lm', 'source']
+    # one land management's table at a time (the cost table of both is ~10 GB at RES1)
+    revenue_ag = entries.concat(*(by_source(ag_revenue.get_rev_matrix(data, lm, yr_idx)) for lm in data.LANDMANS))
 
-    # TRUE ag→ag transition cost paid: Σ_src cost[src]·D[src] per cost component, scattered to
-    # global cells. Both dicts share the (from_m, from_j) keys and each source's cell axis
-    # (get_base_dvar_mj_cell_map at the previous simulated year), so the product is exact.
-    if yr_cal_sim_pre is not None:
-        ag2ag_paid   = {}   # {cost_type: dense (NLMS, NCELLS, N_AG_LUS) of $ paid on [to_m, r, to_j]}
-        mj_cell_map  = ag_transitions.get_base_dvar_mj_cell_map(data, yr_cal_sim_pre)
-        dvar_D_ag2ag = data.delta_dvars_ag2ag[yr_cal]   # always present for a solved year
-        for (from_m, from_j), cell_idx in mj_cell_map.items():
-            cost_leaves = ag_transitions.get_transition_matrices_ag2ag(
-                data, yr_idx, from_m, from_j, cell_idx, separate=True)
-            D = dvar_D_ag2ag[(from_m, from_j)]                                  # (NLMS, ncells_src, N_AG_LUS)
-            for cost_type, cost_arr in cost_leaves.items():
-                paid = ag2ag_paid.setdefault(
-                    cost_type, np.zeros((data.NLMS, data.NCELLS, data.N_AG_LUS), dtype=np.float32))
-                paid[:, cell_idx, :] += cost_arr * D
-    else:
-        # Base year (no previous simulated year → no transitions): zero placeholder keeps the schema alive.
-        ag2ag_paid = {'Establishment cost': np.zeros((data.NLMS, data.NCELLS, data.N_AG_LUS), dtype=np.float32)}
-    ag2ag_paid = {k: v / gap for k, v in ag2ag_paid.items()}
+    cost_ag = entries.concat(*(by_source(ag_cost.get_cost_matrix(data, lm, yr_idx)) for lm in data.LANDMANS))
 
-    # ── profit_ag: sum over source from DataFrames (never builds 4D array) ──
-    rev_sum_df  = ag_rev_df.T.groupby(level=['lu', 'lm']).sum().T.astype(np.float32)
-    cost_sum_df = ag_cost_df.T.groupby(level=['lu', 'lm']).sum().T.astype(np.float32)
-
-    rev_sum_xr = chunk_unify_size(xr.DataArray(
-        rev_sum_df.values, dims=['cell', 'layer'],
-        coords={'cell': range(data.NCELLS), 'layer': rev_sum_df.columns}
-    ).unstack('layer'))   # (cell, lu, lm) — 3D, no source
-
-    cost_sum_xr = chunk_unify_size(xr.DataArray(
-        cost_sum_df.values, dims=['cell', 'layer'],
-        coords={'cell': range(data.NCELLS), 'layer': cost_sum_df.columns}
-    ).unstack('layer'))
-
-    ag2ag_sum_arr = np.sum(np.stack(list(ag2ag_paid.values())), axis=0)  # (NLMS, NCELLS, N_AG_LUS), $ paid
-    ag2ag_sum_xr  = chunk_unify_size(xr.DataArray(
-        ag2ag_sum_arr,
-        dims=['lm', 'cell', 'lu'],
-        coords={'lm': data.LANDMANS, 'cell': range(data.NCELLS), 'lu': data.AGRICULTURAL_LANDUSES}
-    ))
-    del ag2ag_sum_arr
-
-    # NonAg→Ag transition costs are intentionally excluded from profit_ag here — they are
-    # handled separately by write_transition_nonag2ag(). ag2ag_sum_xr is already the absolute
-    # $ paid (Σ cost·D), so it is subtracted directly — no dvar multiplication.
-    xr_profit_ag = ag_dvar_mrj * (rev_sum_xr - cost_sum_xr) - ag2ag_sum_xr
-    del rev_sum_xr, cost_sum_xr, ag2ag_sum_xr
-
-    # raw_profit_ag for Sum Profit (computed now so ag_dvar_mrj can be freed)
-    raw_profit_ag = xr_profit_ag.drop_vars(['region_state', 'region_NRM'], errors='ignore')
-
-    # ── per-source products via loop (never builds full 4D unstack) ──────────
-    parts = []
-    for src in ag_rev_df.columns.get_level_values('source').unique():
-        src_df = ag_rev_df.xs(src, level='source', axis=1)
-        src_df.columns.names = ['lu', 'lm']
-        src_xr = xr.DataArray(src_df.values.astype(np.float32), dims=['cell', 'layer'],
-            coords={'cell': range(data.NCELLS), 'layer': src_df.columns}).unstack('layer')
-        parts.append((ag_dvar_mrj * src_xr).expand_dims({'source': [src]}).compute())
-        del src_xr
-        gc.collect()
-    xr_ag_rev = xr.concat(parts, dim='source', join='outer')
-    del parts
-
-    parts = []
-    for src in ag_cost_df.columns.get_level_values('source').unique():
-        src_df = ag_cost_df.xs(src, level='source', axis=1)
-        src_df.columns.names = ['lu', 'lm']
-        src_xr = xr.DataArray(src_df.values.astype(np.float32), dims=['cell', 'layer'],
-            coords={'cell': range(data.NCELLS), 'layer': src_df.columns}).unstack('layer')
-        parts.append((ag_dvar_mrj * src_xr).expand_dims({'source': [src]}).compute())
-        del src_xr
-        gc.collect()
-    xr_ag_cost = xr.concat(parts, dim='source', join='outer')
-    del parts
-
-    # ag2ag: loop over cost components — values are already $ paid (Σ cost·D), no dvar multiplication.
-    ag2ag_parts = []
-    for src_name, src_arr in ag2ag_paid.items():
-        src_xr = chunk_unify_size(xr.DataArray(
-            src_arr, dims=['lm', 'cell', 'lu'],
-            coords={'lm': data.LANDMANS, 'cell': range(data.NCELLS),
-                    'lu': data.AGRICULTURAL_LANDUSES}
-        ))
-        ag2ag_parts.append(src_xr.expand_dims({'source': [src_name]}).compute())
-        del src_xr
-    xr_ag2ag_cost = xr.concat(ag2ag_parts, dim='source')
-    del ag2ag_parts, ag2ag_paid
-
-    # ── nonag2ag: output zeros, matching original write_economics() design ────
-    # NonAg→Ag transition costs are excluded from the Ag economics here by design; the actual
-    # per-source outputs (Σ cost·D from data.delta_dvars_nonag2ag) live in write_transition_nonag2ag().
-    # Because we set valid_nonag2ag_cost_layers directly (never via to_region_and_aus_df),
-    # the original `if len(valid_nonag2ag_cost_layers) == 0` sentinel guard is not needed
-    # here. If this zero-bypass is ever removed, restore that guard.
-    nonag2ag_lu = ['ALL'] + list(data.AGRICULTURAL_LANDUSES)
-    valid_nonag2ag_cost_layers = pd.MultiIndex.from_tuples(
-        [('ALL', 'ALL', 'ALL')], names=['lm', 'source', 'from_lu'])
-    nonag2ag_cost_jms = pd.DataFrame({
-        'from_lu': ['ALL'], 'lm': ['ALL'], 'source': ['ALL'],
-        'Year': [yr_cal], 'region': ['AUSTRALIA'], 'Value': [0.0],
-    })
-    nonag2ag_cost_jms_AUS = nonag2ag_cost_jms.copy()
-    nonag2ag_cost_valid_layers = xr.DataArray(
-        np.zeros((data.NCELLS, len(nonag2ag_lu), 1), dtype=np.float32),
-        dims=['cell', 'lu', 'layer'],
-        coords={'cell': range(data.NCELLS), 'lu': nonag2ag_lu,
-                'layer': valid_nonag2ag_cost_layers},
-    )
-
-    del ag_dvar_mrj
-    gc.collect()
-
-    # ── add_all, aggregate, save ──────────────────────────────────────────────
-    xr_ag_rev        = add_all(xr_ag_rev.assign_coords(
-        region_state=('cell', data.REGION_STATE_NAME), region_NRM=('cell', data.REGION_NRM_NAME)),
-        ['lu', 'lm', 'source'])
-    xr_ag_cost       = add_all(xr_ag_cost.assign_coords(
-        region_state=('cell', data.REGION_STATE_NAME), region_NRM=('cell', data.REGION_NRM_NAME)),
-        ['lu', 'lm', 'source'])
-    xr_ag2ag_cost    = add_all(xr_ag2ag_cost.assign_coords(
-        region_state=('cell', data.REGION_STATE_NAME), region_NRM=('cell', data.REGION_NRM_NAME)),
-        ['lu', 'lm', 'source'])
-    xr_profit_ag     = add_all(xr_profit_ag.assign_coords(
-        region_state=('cell', data.REGION_STATE_NAME), region_NRM=('cell', data.REGION_NRM_NAME)),
-        ['lm', 'lu'])
-
-    ag_rev_jms,     ag_rev_jms_AUS     = to_region_and_aus_df(xr_ag_rev,     ['lu', 'lm', 'source'], yr_cal, region_levels=['region_state', 'region_NRM'])
-    ag_cost_jms,    ag_cost_jms_AUS    = to_region_and_aus_df(xr_ag_cost,    ['lu', 'lm', 'source'], yr_cal, region_levels=['region_state', 'region_NRM'])
-    ag2ag_cost_jms, ag2ag_cost_jms_AUS = to_region_and_aus_df(xr_ag2ag_cost, ['lu', 'lm', 'source'], yr_cal, region_levels=['region_state', 'region_NRM'])
-    profit_ag_jms,  profit_ag_jms_AUS  = to_region_and_aus_df(xr_profit_ag,  ['lu', 'lm'],           yr_cal, region_levels=['region_state', 'region_NRM'])
-
-    save_csv(ag_rev_jms,        {'lu': 'Land-use', 'lm': 'Water_supply', 'source': 'Type', 'Value': 'Value ($)'}, Path(path) / f'economics_ag_revenue_{yr_cal}.csv')
-    save_csv(ag_cost_jms,       {'lu': 'Land-use', 'lm': 'Water_supply', 'source': 'Type', 'Value': 'Value ($)'}, Path(path) / f'economics_ag_cost_{yr_cal}.csv')
-    save_csv(ag2ag_cost_jms,    {'lu': 'To_Land-use', 'lm': 'Water_supply', 'source': 'Type', 'Value': 'Value ($)'}, Path(path) / f'economics_ag_transition_Ag2Ag_{yr_cal}.csv')
-    save_csv(nonag2ag_cost_jms, {'from_lu': 'From_Land-use', 'lm': 'Water_supply', 'source': 'Type', 'Value': 'Value ($)'}, Path(path) / f'economics_ag_transition_NonAg2Ag_{yr_cal}.csv')
-    save_csv(profit_ag_jms,     {'lu': 'Land-use', 'lm': 'Water_supply', 'source': 'Type', 'Value': 'Value ($)'}, Path(path) / f'economics_ag_profit_{yr_cal}.csv')
-
-    valid_rev_layers        = pd.MultiIndex.from_frame(ag_rev_jms_AUS[['lm', 'source', 'lu']]).sort_values()
-    valid_cost_layers       = pd.MultiIndex.from_frame(ag_cost_jms_AUS[['lm', 'source', 'lu']]).sort_values()
-    valid_ag2ag_cost_layers = pd.MultiIndex.from_frame(ag2ag_cost_jms_AUS[['lm', 'source', 'lu']]).sort_values()
-    valid_profit_ag_layers  = pd.MultiIndex.from_frame(profit_ag_jms_AUS[['lm', 'lu']]).sort_values()
-    ag_rev_valid_layers     = xr_ag_rev.stack(layer=['lm', 'source', 'lu']).sel(layer=valid_rev_layers).drop_vars(['region_state', 'region_NRM'], errors='ignore')
-    ag_cost_valid_layers    = xr_ag_cost.stack(layer=['lm', 'source', 'lu']).sel(layer=valid_cost_layers).drop_vars(['region_state', 'region_NRM'], errors='ignore')
-    ag2ag_cost_valid_layers = xr_ag2ag_cost.stack(layer=['lm', 'source', 'lu']).sel(layer=valid_ag2ag_cost_layers).drop_vars(['region_state', 'region_NRM'], errors='ignore')
-    profit_ag_valid_layers  = xr_profit_ag.stack(layer=['lm', 'lu']).sel(layer=valid_profit_ag_layers).drop_vars(['region_state', 'region_NRM'], errors='ignore')
-
-    save2nc(ag_rev_valid_layers, Path(path) / f'xr_economics_ag_revenue_{yr_cal}.nc')
-
-    save2nc(ag_cost_valid_layers, Path(path) / f'xr_economics_ag_cost_{yr_cal}.nc')
-    save2nc(ag2ag_cost_valid_layers, Path(path) / f'xr_economics_ag_transition_Ag2Ag_{yr_cal}.nc')
-    save2nc(nonag2ag_cost_valid_layers, Path(path) / f'xr_economics_ag_transition_NonAg2Ag_{yr_cal}.nc')
-    save2nc(profit_ag_valid_layers, Path(path) / f'xr_economics_ag_profit_{yr_cal}.nc')
-
-    del xr_ag_rev, xr_ag_cost, xr_ag2ag_cost, xr_profit_ag
-    gc.collect()
-
-
-    # ==================== Agricultural Management Economics ====================
-
-    am_dvar_mrj = (
-        chunk_unify_size(tools.am_mrj_to_xr(data, data.ag_man_dvars[yr_cal]))
-        .assign_coords(region_state=('cell', data.REGION_STATE_NAME),region_NRM=('cell', data.REGION_NRM_NAME))
-    )
-
-    ag_rev_mrj  = ag_revenue.get_rev_matrices(data, yr_idx)
+    # The (lm, cell, lu) revenue and cost the ag-management and non-ag terms are built on
+    ag_rev_mrj = ag_revenue.get_rev_matrices(data, yr_idx)
     ag_cost_mrj = ag_cost.get_cost_matrices(data, yr_idx)
 
-    am_revenue_mat = chunk_unify_size(tools.am_mrj_to_xr(data, ag_revenue.get_agricultural_management_revenue_matrices(data, ag_rev_mrj, yr_idx)))
-    am_cost_mat    = chunk_unify_size(tools.am_mrj_to_xr(data, ag_cost.get_agricultural_management_cost_matrices(data, ag_cost_mrj, yr_cal)))
-
-    renewable_ams = [am for am, enabled in settings.RENEWABLES_OPTIONS.items() if enabled]
-    if renewable_ams:
-        re_mask = am_revenue_mat.am.isin(renewable_ams)
-        am_revenue_mat = am_revenue_mat.where(~re_mask, other=0.0)
-        am_cost_mat    = am_cost_mat.where(~re_mask, other=0.0)
-
-    raw_profit_am_pre = (am_dvar_mrj * (am_revenue_mat - am_cost_mat))
-
-    xr_revenue_am = am_dvar_mrj * am_revenue_mat
-    xr_cost_am    = (am_dvar_mrj * am_cost_mat).expand_dims(Cost_type=['Operating Cost'])
-
-    if renewable_ams:
-        solar_cost_opt = ag_cost.get_utility_solar_pv_effect_c_mrj(data, ag_cost_mrj, yr_idx, aggregate=False)
-        wind_cost_opt  = ag_cost.get_onshore_wind_effect_c_mrj(data, ag_cost_mrj, yr_idx, aggregate=False)
-
-        solar_lu = settings.AG_MANAGEMENTS_TO_LAND_USES['Utility Solar PV']
-        wind_lu  = settings.AG_MANAGEMENTS_TO_LAND_USES['Onshore Wind']
-
-        solar_opex_xr  = xr.DataArray(solar_cost_opt['opex'],  dims=['lm', 'cell', 'lu'], coords={'lu': solar_lu})
-        solar_capex_xr = xr.DataArray(solar_cost_opt['capex'], dims=['lm', 'cell', 'lu'], coords={'lu': solar_lu})
-        wind_opex_xr   = xr.DataArray(wind_cost_opt['opex'],   dims=['lm', 'cell', 'lu'], coords={'lu': wind_lu})
-        wind_capex_xr  = xr.DataArray(wind_cost_opt['capex'],  dims=['lm', 'cell', 'lu'], coords={'lu': wind_lu})
-
-        solar_dvar_now = am_dvar_mrj.sel(am='Utility Solar PV')
-        wind_dvar_now  = am_dvar_mrj.sel(am='Onshore Wind')
-
-        if yr_cal_sim_pre is None:
-            solar_dvar_delta = solar_dvar_now; wind_dvar_delta = wind_dvar_now
-        else:
-            am_dvar_xr_pre   = tools.am_mrj_to_xr(data, data.ag_man_dvars[yr_cal_sim_pre])
-            solar_dvar_delta = solar_dvar_now - am_dvar_xr_pre.sel(am='Utility Solar PV')
-            wind_dvar_delta  = wind_dvar_now  - am_dvar_xr_pre.sel(am='Onshore Wind')
-
-        solar_potential = xr.concat([
-            (solar_dvar_now * solar_opex_xr).reindex(lu=xr_cost_am['lu'].values, fill_value=0.0).expand_dims(am=['Utility Solar PV']).expand_dims(Cost_type=['Operating Cost']),
-            (solar_dvar_delta * solar_capex_xr / gap).reindex(lu=xr_cost_am['lu'].values, fill_value=0.0).expand_dims(am=['Utility Solar PV']).expand_dims(Cost_type=['Capital expenditure']),
-        ], dim='Cost_type')
-        wind_potential = xr.concat([
-            (wind_dvar_now * wind_opex_xr).reindex(lu=xr_cost_am['lu'].values, fill_value=0.0).expand_dims(am=['Onshore Wind']).expand_dims(Cost_type=['Operating Cost']),
-            (wind_dvar_delta * wind_capex_xr / gap).reindex(lu=xr_cost_am['lu'].values, fill_value=0.0).expand_dims(am=['Onshore Wind']).expand_dims(Cost_type=['Capital expenditure']),
-        ], dim='Cost_type')
-
-        re_reindexed = xr.concat([solar_potential, wind_potential], dim='am').reindex(am=xr_cost_am['am'].values, lu=xr_cost_am['lu'].values, fill_value=0.0)
-        xr_cost_am = xr.concat([
-            (xr_cost_am.sel(Cost_type='Operating Cost') + re_reindexed.sel(Cost_type='Operating Cost')).expand_dims(Cost_type=['Operating Cost']),
-            re_reindexed.sel(Cost_type='Capital expenditure').expand_dims(Cost_type=['Capital expenditure']),
-        ], dim='Cost_type')
-
-        solar_rev_opt = ag_revenue.get_utility_solar_pv_effect_r_mrj(data, ag_rev_mrj, yr_idx)
-        wind_rev_opt  = ag_revenue.get_onshore_wind_effect_r_mrj(data, ag_rev_mrj, yr_idx)
-        re_rev = xr.concat([
-            (solar_dvar_now * xr.DataArray(solar_rev_opt, dims=['lm', 'cell', 'lu'], coords={'lu': solar_lu})).reindex(lu=xr_revenue_am['lu'].values, fill_value=0.0).expand_dims(am=['Utility Solar PV']),
-            (wind_dvar_now  * xr.DataArray(wind_rev_opt,  dims=['lm', 'cell', 'lu'], coords={'lu': wind_lu})).reindex(lu=xr_revenue_am['lu'].values, fill_value=0.0).expand_dims(am=['Onshore Wind']),
-        ], dim='am')
-        xr_revenue_am = xr_revenue_am + re_rev.reindex_like(xr_revenue_am, fill_value=0.0)
-
-        solar_cells_now = ag_cost.get_utility_solar_pv_existing_cost_by_region(data, yr_idx, return_cells=True)
-        wind_cells_now  = ag_cost.get_onshore_wind_existing_cost_by_region(data, yr_idx, return_cells=True)
-        solar_capex_pre = (
-            0.0
-            if yr_cal_sim_pre is None
-            else ag_cost.get_utility_solar_pv_existing_cost_by_region(data, yr_idx_pre, return_cells=True)['capex_r'].values
-        )
-        wind_capex_pre = (
-            0.0
-            if yr_cal_sim_pre is None
-            else ag_cost.get_onshore_wind_existing_cost_by_region(data, yr_idx_pre, return_cells=True)['capex_r'].values
-        )
-
-        # Split existing capacity cost into OPEX (all cumulative capacity) and CAPEX delta
-        # (new installations this period). Previously these were lumped into 'Operating Cost',
-        # causing apparent OPEX to decrease in years with few new installations.
-        solar_exist_opex  = solar_cells_now['opex_r'].values
-        wind_exist_opex   = wind_cells_now['opex_r'].values
-        solar_exist_capex = (solar_cells_now['capex_r'].values - solar_capex_pre) / gap
-        wind_exist_capex  = (wind_cells_now['capex_r'].values  - wind_capex_pre) / gap
-
-        def _make_exist_cost_da(solar_vals, wind_vals):
-            return xr.DataArray(
-                np.stack([solar_vals, wind_vals], axis=0),
-                dims=['am', 'cell'],
-                coords={'am': ['Utility Solar PV', 'Onshore Wind'], 'cell': np.arange(data.NCELLS),
-                        'region_state': ('cell', data.REGION_STATE_NAME),
-                        'region_NRM': ('cell', data.REGION_NRM_NAME)},
-            ).expand_dims(lm=['dry'], lu=['Existing Capacity'])
-
-        exist_opex_da  = _make_exist_cost_da(solar_exist_opex,  wind_exist_opex)
-        exist_capex_da = _make_exist_cost_da(solar_exist_capex, wind_exist_capex)
-
-        def _expand_exist(da, cost_type_label):
-            return (
-                xr.concat([da, xr.zeros_like(da).assign_coords(lm=['irr'])], dim='lm')
-                .reindex(am=xr_cost_am['am'].values, fill_value=0.0)
-                .expand_dims(Cost_type=[cost_type_label])
-            )
-
-        exist_cost_full = xr.concat([
-            _expand_exist(exist_opex_da,  'Operating Cost'),
-            _expand_exist(exist_capex_da, 'Capital expenditure'),
-        ], dim='Cost_type')
-        xr_cost_am = xr.concat([xr_cost_am, exist_cost_full], dim='lu')
-
-        solar_exist_rev = ag_quantity.get_exist_renewable_capacity(data, 'Utility Solar PV', yr_cal).values * data.get_renewable_price_r(data.SOLAR_PRICES, yr_cal)
-        wind_exist_rev  = ag_quantity.get_exist_renewable_capacity(data, 'Onshore Wind',     yr_cal).values * data.get_renewable_price_r(data.WIND_PRICES, yr_cal)
-        exist_rev_da  = xr.DataArray(
-            np.stack([solar_exist_rev, wind_exist_rev], axis=0),
-            dims=['am', 'cell'],
-            coords={'am': ['Utility Solar PV', 'Onshore Wind'], 'cell': np.arange(data.NCELLS),
-                    'region_state': ('cell', data.REGION_STATE_NAME),
-                    'region_NRM': ('cell', data.REGION_NRM_NAME)},
-        ).expand_dims(lm=['dry'], lu=['Existing Capacity'])
-        exist_rev_full = xr.concat([exist_rev_da, xr.zeros_like(exist_rev_da).assign_coords(lm=['irr'])], dim='lm').reindex(am=xr_revenue_am['am'].values, fill_value=0.0)
-        xr_revenue_am  = xr.concat([xr_revenue_am, exist_rev_full], dim='lu')
-
-    del am_dvar_mrj, am_revenue_mat, am_cost_mat
-    gc.collect()
-
-    xr_profit_am  = xr_revenue_am - xr_cost_am.sum('Cost_type')
-    xr_revenue_am = add_all(xr_revenue_am, ['lm', 'lu', 'am'])
-    xr_cost_am    = add_all(xr_cost_am,    ['lm', 'lu', 'am', 'Cost_type'])
-    xr_profit_am  = add_all(xr_profit_am,  ['lm', 'lu', 'am'])
-
-    revenue_am_df, revenue_am_df_AUS = to_region_and_aus_df(xr_revenue_am, ['am', 'lm', 'lu'],            yr_cal, region_levels=['region_state', 'region_NRM'])
-    cost_am_df,    cost_am_df_AUS    = to_region_and_aus_df(xr_cost_am,    ['am', 'lm', 'lu', 'Cost_type'], yr_cal, region_levels=['region_state', 'region_NRM'])
-    profit_am_df,  profit_am_df_AUS  = to_region_and_aus_df(xr_profit_am,  ['am', 'lm', 'lu'],            yr_cal, region_levels=['region_state', 'region_NRM'])
-
-    rename_am = {'lu': 'Land-use', 'lm': 'Water_supply', 'am': 'Management Type', 'Value': 'Value ($)'}
-    save_csv(revenue_am_df, rename_am, Path(path) / f'economics_am_revenue_{yr_cal}.csv')
-    save_csv(cost_am_df,    rename_am, Path(path) / f'economics_am_cost_{yr_cal}.csv')
-    save_csv(profit_am_df,  rename_am, Path(path) / f'economics_am_profit_{yr_cal}.csv')
-
-    vl_rev_am = (
-        pd.MultiIndex.from_tuples([('ALL','ALL','ALL')], names=['am','lm','lu'])
-        if revenue_am_df_AUS.empty
-        else pd.MultiIndex.from_frame(revenue_am_df_AUS[['am','lm','lu']]).sort_values()
-    )
-    vl_cost_am = (
-        pd.MultiIndex.from_tuples([('ALL','ALL','ALL','Operating Cost')], names=['am','lm','lu','Cost_type'])
-        if cost_am_df_AUS.empty
-        else pd.MultiIndex.from_frame(cost_am_df_AUS[['am','lm','lu','Cost_type']]).sort_values()
-    )
-    vl_profit_am = (
-        pd.MultiIndex.from_tuples([('ALL','ALL','ALL')], names=['am','lm','lu'])
-        if profit_am_df_AUS.empty
-        else pd.MultiIndex.from_frame(profit_am_df_AUS[['am','lm','lu']]).sort_values()
-    )
-
-    valid_layers_stack_rev_am    = xr_revenue_am.stack(layer=['am','lm','lu']).sel(layer=vl_rev_am).drop_vars(['region_state','region_NRM'], errors='ignore')
-    valid_layers_stack_cost_am   = xr_cost_am.stack(layer=['am','lm','lu','Cost_type']).sel(layer=vl_cost_am).drop_vars(['region_state','region_NRM'], errors='ignore')
-    valid_layers_stack_profit_am = xr_profit_am.stack(layer=['am','lm','lu']).sel(layer=vl_profit_am).drop_vars(['region_state','region_NRM'], errors='ignore')
-
-    save2nc(valid_layers_stack_rev_am, Path(path) / f'xr_economics_am_revenue_{yr_cal}.nc')
-
-    save2nc(valid_layers_stack_cost_am, Path(path) / f'xr_economics_am_cost_{yr_cal}.nc')
-    save2nc(valid_layers_stack_profit_am, Path(path) / f'xr_economics_am_profit_{yr_cal}.nc')
-
-    del xr_revenue_am, xr_cost_am, xr_profit_am
-    gc.collect()
-
-
-    # ==================== Non-Agricultural Economics ====================
-
-    non_ag_dvar = (
-        chunk_unify_size(tools.non_ag_rk_to_xr(data, data.non_ag_dvars[yr_cal]))
-        .assign_coords(region_state=('cell', data.REGION_STATE_NAME),
-                       region_NRM=('cell', data.REGION_NRM_NAME))
-    )
-
-    non_ag_rev_mat  = tools.non_ag_rk_to_xr(data, non_ag_revenue.get_rev_matrix(data, yr_cal, ag_rev_mrj))
-    non_ag_cost_mat = tools.non_ag_rk_to_xr(data, non_ag_cost.get_cost_matrix(data, ag_cost_mrj, yr_cal))
-    nonag2nonag_mat = tools.non_ag_rk_to_xr(data, non_ag_transitions.get_nonag2nonag_transition_matrix(data)) / gap
-
-    # TRUE ag→nonag transition cost paid: Σ_src cost[src]·D[src] per target k, scattered to global
-    # cells. cost is {lu_name: {(from_m, from_j): (ncells_src,)}} (per-cell $ to convert to that
-    # target k); D is {(from_m, from_j): (ncells_src, N_NON_AG_LUS)} — same keys, same cell axis.
-    ag2nonag_paid_rk = np.zeros((data.NCELLS, len(data.NON_AGRICULTURAL_LANDUSES)), dtype=np.float32)
+    # ag -> ag (not the base year): Σ over sources of each cost component x the moved share, on the target (lm, lu)
+    types, parts = [], []                                            # (Type, lm, lu, cell, AUD a year)
     if yr_cal_sim_pre is not None:
-        mj_cell_map       = ag_transitions.get_base_dvar_mj_cell_map(data, yr_cal_sim_pre)
-        dvar_D_ag2nonag   = data.delta_dvars_ag2nonag[yr_cal]   # always present for a solved year
-        ag2nonag_cost_mat = non_ag_transitions.get_transition_matrix_ag2nonag(data, yr_cal_sim_pre, yr_cal)
-        for lu_name, per_src in ag2nonag_cost_mat.items():
-            k = data.NON_AGRICULTURAL_LANDUSES.index(lu_name)
-            for (from_m, from_j), cost_r in per_src.items():
-                cells = mj_cell_map[(from_m, from_j)]
-                ag2nonag_paid_rk[cells, k] += cost_r * dvar_D_ag2nonag[(from_m, from_j)][:, k]
-        del ag2nonag_cost_mat
-    xr_ag2nonag_paid = tools.non_ag_rk_to_xr(data, ag2nonag_paid_rk / gap
-        ).assign_coords(region_state=('cell', data.REGION_STATE_NAME),
-                        region_NRM=('cell', data.REGION_NRM_NAME))
-
-    # nonag2nonag stays per-unit (currently a ZERO matrix — non-ag↛non-ag is disallowed).
-    non_ag_profit_mat = non_ag_rev_mat - (non_ag_cost_mat + nonag2nonag_mat)
-    raw_profit_nonag = (non_ag_dvar * non_ag_profit_mat - xr_ag2nonag_paid
-                        ).drop_vars(['region_state', 'region_NRM'], errors='ignore')
-
-    xr_revenue_non_ag = non_ag_dvar * non_ag_rev_mat
-    xr_cost_non_ag    = non_ag_dvar * non_ag_cost_mat
-    xr_nonag2nonag    = non_ag_dvar * nonag2nonag_mat
-    xr_ag2nonag       = xr_ag2nonag_paid   # already $ paid — no dvar multiplication
-    xr_non_ag_profit  = non_ag_dvar * non_ag_profit_mat - xr_ag2nonag_paid
-
-    del non_ag_rev_mat, non_ag_cost_mat, nonag2nonag_mat, non_ag_profit_mat, non_ag_dvar, xr_ag2nonag_paid
-    del ag_rev_mrj, ag_cost_mrj
-    gc.collect()
-
-    xr_revenue_non_ag = add_all(xr_revenue_non_ag, ['lu'])
-    xr_cost_non_ag    = add_all(xr_cost_non_ag,    ['lu'])
-    xr_nonag2nonag    = add_all(xr_nonag2nonag,    ['lu'])
-    xr_ag2nonag       = add_all(xr_ag2nonag,       ['lu'])
-    xr_non_ag_profit  = add_all(xr_non_ag_profit,  ['lu'])
-
-    revenue_na_df,    revenue_na_df_AUS    = to_region_and_aus_df(xr_revenue_non_ag, ['lu'], yr_cal, region_levels=['region_state', 'region_NRM'])
-    cost_na_df,       cost_na_df_AUS       = to_region_and_aus_df(xr_cost_non_ag,    ['lu'], yr_cal, region_levels=['region_state', 'region_NRM'])
-    t_nonag2nonag_df, t_nonag2nonag_df_AUS = to_region_and_aus_df(xr_nonag2nonag,    ['lu'], yr_cal, region_levels=['region_state', 'region_NRM'])
-    t_ag2nonag_df,    t_ag2nonag_df_AUS    = to_region_and_aus_df(xr_ag2nonag,       ['lu'], yr_cal, region_levels=['region_state', 'region_NRM'])
-    profit_na_df,     profit_na_df_AUS     = to_region_and_aus_df(xr_non_ag_profit,  ['lu'], yr_cal, region_levels=['region_state', 'region_NRM'])
-
-    rename_na = {'lu': 'Land-use', 'Value': 'Value ($)'}
-    save_csv(revenue_na_df,    rename_na, Path(path) / f'economics_non_ag_revenue_{yr_cal}.csv')
-    save_csv(cost_na_df,       rename_na, Path(path) / f'economics_non_ag_cost_{yr_cal}.csv')
-    save_csv(t_nonag2nonag_df, rename_na, Path(path) / f'economics_non_ag_transition_NonAg2NonAg_{yr_cal}.csv')
-    save_csv(t_ag2nonag_df,    rename_na, Path(path) / f'economics_non_ag_transition_Ag2NonAg_{yr_cal}.csv')
-    save_csv(profit_na_df,     rename_na, Path(path) / f'economics_non_ag_profit_{yr_cal}.csv')
-
-    vl_rev_na = (
-        pd.MultiIndex.from_tuples([('ALL',)], names=['lu'])
-        if revenue_na_df_AUS.empty
-        else pd.MultiIndex.from_frame(revenue_na_df_AUS[['lu']]).sort_values()
+        for (from_m, from_j), source_cells in ag_transitions.get_base_dvar_mj_cell_map(data, yr_cal_sim_pre).items():
+            moved_share = data.delta_dvars_ag2ag[yr_cal][(from_m, from_j)]                # (lm, source cell, lu)
+            to_m, local, to_j = np.nonzero(moved_share)
+            if local.size == 0:
+                continue
+            moved_local = np.unique(local)
+            components = ag_transitions.get_transition_matrices_ag2ag(data, yr_idx, from_m, from_j, source_cells[moved_local], separate=True)
+            moved_position = np.searchsorted(moved_local, local)
+            for component, cost in components.items():                 # (lm, moved cell, lu)
+                if component not in types:
+                    types.append(component)
+                parts.append((
+                    to_m,
+                    np.full(local.size, types.index(component)),
+                    to_j,
+                    source_cells[local],
+                    cost[to_m, moved_position, to_j] * moved_share[to_m, local, to_j] / gap,
+                ))
+    lm, transition_type, lu, cell, value = (
+        (np.concatenate(field) for field in zip(*parts)) if parts
+        else (np.zeros(0, np.int64),) * 4 + (np.zeros(0),)
     )
-    vl_cost_na = (
-        pd.MultiIndex.from_tuples([('ALL',)], names=['lu'])
-        if cost_na_df_AUS.empty
-        else pd.MultiIndex.from_frame(cost_na_df_AUS[['lu']]).sort_values()
-    )
-    vl_t_nonag2nonag = (
-        pd.MultiIndex.from_tuples([('ALL',)], names=['lu'])
-        if t_nonag2nonag_df_AUS.empty
-        else pd.MultiIndex.from_frame(t_nonag2nonag_df_AUS[['lu']]).sort_values()
-    )
-    vl_t_ag2nonag = (
-        pd.MultiIndex.from_tuples([('ALL',)], names=['lu'])
-        if t_ag2nonag_df_AUS.empty
-        else pd.MultiIndex.from_frame(t_ag2nonag_df_AUS[['lu']]).sort_values()
-    )
-    vl_profit_na = (
-        pd.MultiIndex.from_tuples([('ALL',)], names=['lu'])
-        if profit_na_df_AUS.empty
-        else pd.MultiIndex.from_frame(profit_na_df_AUS[['lu']]).sort_values()
-    )
-
-    vl_stack_rev_na        = xr_revenue_non_ag.stack(layer=['lu']).sel(layer=vl_rev_na).drop_vars(['region_state','region_NRM'], errors='ignore').compute()
-    vl_stack_cost_na       = xr_cost_non_ag.stack(layer=['lu']).sel(layer=vl_cost_na).drop_vars(['region_state','region_NRM'], errors='ignore').compute()
-    vl_stack_t_nonag2nonag = xr_nonag2nonag.stack(layer=['lu']).sel(layer=vl_t_nonag2nonag).drop_vars(['region_state','region_NRM'], errors='ignore').compute()
-    vl_stack_t_ag2nonag    = xr_ag2nonag.stack(layer=['lu']).sel(layer=vl_t_ag2nonag).drop_vars(['region_state','region_NRM'], errors='ignore').compute()
-    vl_stack_profit_na     = xr_non_ag_profit.stack(layer=['lu']).sel(layer=vl_profit_na).drop_vars(['region_state','region_NRM'], errors='ignore').compute()
-
-    save2nc(vl_stack_rev_na, Path(path) / f'xr_economics_non_ag_revenue_{yr_cal}.nc')
-
-    save2nc(vl_stack_cost_na, Path(path) / f'xr_economics_non_ag_cost_{yr_cal}.nc')
-    save2nc(vl_stack_t_nonag2nonag, Path(path) / f'xr_economics_non_ag_transition_NonAg2NonAg_{yr_cal}.nc')
-    save2nc(vl_stack_t_ag2nonag, Path(path) / f'xr_economics_non_ag_transition_Ag2NonAg_{yr_cal}.nc')
-    save2nc(vl_stack_profit_na, Path(path) / f'xr_economics_non_ag_profit_{yr_cal}.nc')
-
-    del xr_revenue_non_ag, xr_cost_non_ag, xr_nonag2nonag, xr_ag2nonag, xr_non_ag_profit
-    gc.collect()
-
-
-    # ==================== Sum Profit (Ag + Am + NonAg) ====================
-
-    ag_lus        = list(data.AGRICULTURAL_LANDUSES)
-    nonag_lus     = list(data.NON_AGRICULTURAL_LANDUSES)
-    am_types_list = [a for a in raw_profit_am_pre.coords['am'].values if a != 'ALL']
-
-    sum_type_ag = raw_profit_ag.sel(lm=['dry','irr'], lu=ag_lus).sum(['lm','lu']).expand_dims({'Type': ['ag']})
-    sum_type_am = (
-        raw_profit_am_pre.sel(am=am_types_list, lm=['dry','irr'], lu=ag_lus).sum(['am','lm','lu']).expand_dims({'Type': ['ag-man']})
-        if am_types_list
-        else xr.zeros_like(sum_type_ag).assign_coords(Type=['ag-man'])
-    )
-    sum_type_nonag = raw_profit_nonag.sel(lu=nonag_lus).sum('lu').expand_dims({'Type': ['non-ag']})
-    del raw_profit_ag, raw_profit_am_pre, raw_profit_nonag
-
-    sum_profit       = add_all(xr.concat([sum_type_ag, sum_type_am, sum_type_nonag], dim='Type'), dims=['Type'])
-    sum_profit_stack = sum_profit.stack(layer=['Type']).compute()
-    del sum_profit, sum_type_ag, sum_type_am, sum_type_nonag
-    save2nc(sum_profit_stack, Path(path) / f'xr_economics_sum_profit_{yr_cal}.nc')
-
-
-    # ==================== Record Cell Magnitudes ====================
-
-    magnitudes = {
-        'Economics_ag': {
-            'ag_revenue':       get_mag(ag_rev_valid_layers),
-            'ag_cost':          get_mag(ag_cost_valid_layers),
-            'ag2ag_cost':       get_mag(ag2ag_cost_valid_layers),
-            'non_ag2ag_cost':   get_mag(nonag2ag_cost_valid_layers),
-            'profit_ag':        get_mag(profit_ag_valid_layers),
+    transition_ag2ag = entries.Entries(
+        labels={
+            'lm': data.LANDMANS,
+            'source': types or ['Establishment cost'],
+            'lu': data.AGRICULTURAL_LANDUSES,
         },
-        'Economics_am': {
-            'am_revenue':       get_mag(valid_layers_stack_rev_am),
-            'am_cost':          get_mag(valid_layers_stack_cost_am),
-            'am_profit':        get_mag(valid_layers_stack_profit_am),
+        codes={
+            'lm': lm,
+            'source': transition_type,
+            'lu': lu,
         },
-        'Economics_non_ag': {
-            'non_ag_revenue':   get_mag(vl_stack_rev_na),
-            'non_ag_cost':      get_mag(vl_stack_cost_na),
-            'nonag2nonag_cost': get_mag(vl_stack_t_nonag2nonag),
-            'ag2nonag_cost':    get_mag(vl_stack_t_ag2nonag),
-            'non_ag_profit':    get_mag(vl_stack_profit_na),
-        },
-        'Economics_sum': {'sum_profit': get_mag(sum_profit_stack)},
+        cell=cell,
+        value=value.astype(np.float32),
+    )
+
+    profit_ag = entries.concat(
+        entries.sum_over(revenue_ag, 'source'),
+        negative(entries.sum_over(cost_ag, 'source')),
+        negative(entries.sum_over(transition_ag2ag, 'source')),
+    )
+
+    ag_columns = ['lu', 'lm', 'source', 'Year', 'Value', 'region', 'region_level']
+    ag_rename = {'lu': 'Land-use', 'lm': 'Water_supply', 'source': 'Type', 'Value': 'Value ($)'}
+    save_block(revenue_ag, ag_rename, ag_columns, 'ag_revenue', ['lm', 'source', 'lu'], ('ALL', 'ALL', 'ALL'))
+
+    save_block(cost_ag, ag_rename, ag_columns, 'ag_cost', ['lm', 'source', 'lu'], ('ALL', 'ALL', 'ALL'))
+
+    save_block(transition_ag2ag, {**ag_rename, 'lu': 'To_Land-use'}, ag_columns, 'ag_transition_Ag2Ag', ['lm', 'source', 'lu'], ('ALL', 'ALL', 'ALL'))
+
+    save_block(profit_ag, ag_rename, ['lm', 'lu', 'Year', 'Value', 'region', 'region_level'], 'ag_profit', ['lm', 'lu'], ('ALL', 'ALL'))
+
+    # non-ag -> ag is write_transition_nonag2ag's: one zero row and one zero layer keep the file the report reads
+    pd.DataFrame({
+        'From_Land-use': ['ALL'],
+        'Water_supply': ['ALL'],
+        'Type': ['ALL'],
+        'Year': [yr_cal],
+        'region': ['AUSTRALIA'],
+        'Value ($)': [0.0],
+    }).to_csv(path / f'economics_ag_transition_NonAg2Ag_{yr_cal}.csv', index=False)
+    save_layers(
+        pd.MultiIndex.from_tuples([('ALL', 'ALL', 'ALL')], names=['lm', 'source', 'from_lu']),
+        [np.zeros(data.NCELLS, np.float32)],
+        data.NCELLS,
+        path / f'xr_economics_ag_transition_NonAg2Ag_{yr_cal}.nc',
+    )
+
+    # ── Agricultural management: each share x its option's revenue / cost at its (lm, cell, lu); a renewable option
+    #    by its own terms; existing capacity at its own positions. Each dense matrix is read at the shares as it is
+    #    built and not kept ──
+    am = entries.am_shares(data, yr_cal)
+    existing = entries.existing_capacity(data, yr_cal)              # its cost and revenue sit only in its cells (checked)
+    am_pre = entries.am_shares(data, yr_cal_sim_pre) if yr_cal_sim_pre is not None and renewables else None
+
+    def at_shares(shares, matrices):
+        """Each share's coefficient from {option: (lm, cell, the option's land uses in data.AG_MAN_LU_DESC order)};
+        0 for an option not in `matrices`."""
+        coefficient = np.zeros(shares.cell.size, np.float32)
+        for am_idx, option in enumerate(shares.labels['am']):
+            if option not in matrices:
+                continue
+            column_of_lu = np.full(data.N_AG_LUS, -1)
+            column_of_lu[[data.DESC2AGLU[lu] for lu in data.AG_MAN_LU_DESC[option]]] = np.arange(len(data.AG_MAN_LU_DESC[option]))
+            on = shares.codes['am'] == am_idx
+            coefficient[on] = matrices[option][shares.codes['lm'][on], shares.cell[on], column_of_lu[shares.codes['lu'][on]]]
+        return coefficient
+
+    def at_existing(values_by_option):
+        """Existing capacity with each option's per-cell values {option: (cell,)} in place of its shares."""
+        value = np.zeros(existing.cell.size, np.float32)
+        for option, values in values_by_option.items():
+            on = existing.codes['am'] == data.AG_MAN_DESC.index(option)
+            value[on] = values[existing.cell[on]]
+        return existing._replace(value=value)
+
+    def with_cost_type(block, cost_type):
+        return block._replace(
+            labels={**block.labels, 'Cost_type': cost_types},
+            codes={**block.codes, 'Cost_type': np.full(block.cell.size, cost_types.index(cost_type))},
+        )
+
+    # the generic revenue / cost of every option but the renewables
+    generic_revenue = at_shares(am, {
+        option: matrix
+        for option, matrix in ag_revenue.get_agricultural_management_revenue_matrices(data, ag_rev_mrj, yr_idx).items()
+        if option not in renewables
+    })
+    generic_cost = at_shares(am, {
+        option: matrix
+        for option, matrix in ag_cost.get_agricultural_management_cost_matrices(data, ag_cost_mrj, yr_cal).items()
+        if option not in renewables
+    })
+    # the sum profit's 'ag-man' layer, as the dense writer forms it: the generic terms only (a renewable option's
+    # own revenue and costs and the existing capacity are in economics_am_*, not in it)
+    sum_profit_am = entries.cell_total(am._replace(value=am.value * (generic_revenue - generic_cost)), data.NCELLS)
+
+    # a renewable option's own terms: revenue, OPEX, CAPEX / gap on the share now and, subtracted, the share before
+    cost_types = ['Operating Cost', 'Capital expenditure'] if renewables else ['Operating Cost']
+    renewable_terms = {
+        'Utility Solar PV': (
+            ag_revenue.get_utility_solar_pv_effect_r_mrj,
+            ag_cost.get_utility_solar_pv_effect_c_mrj,
+            ag_cost.get_utility_solar_pv_existing_cost_by_region,
+            data.SOLAR_PRICES,
+        ),
+        'Onshore Wind': (
+            ag_revenue.get_onshore_wind_effect_r_mrj,
+            ag_cost.get_onshore_wind_effect_c_mrj,
+            ag_cost.get_onshore_wind_existing_cost_by_region,
+            data.WIND_PRICES,
+        ),
     }
-    return (f"Economics (Ag+Am+NonAg+Sum) written for year {yr_cal}", magnitudes)
+    own_revenue = np.zeros(am.cell.size, np.float32)
+    own_opex = np.zeros(am.cell.size, np.float32)
+    own_capex = np.zeros(am.cell.size, np.float32)
+    own_capex_pre = np.zeros(0 if am_pre is None else am_pre.cell.size, np.float32)
+    existing_revenue, existing_opex, existing_capex = {}, {}, {}
+    for option in renewables:
+        revenue_effect, cost_effect, existing_cost, prices = renewable_terms[option]
+        own_revenue += at_shares(am, {option: revenue_effect(data, ag_rev_mrj, yr_idx)})
+        option_cost = cost_effect(data, ag_cost_mrj, yr_idx, aggregate=False)
+        own_opex += at_shares(am, {option: option_cost['opex']})
+        own_capex += at_shares(am, {option: option_cost['capex'] / gap})
+        if am_pre is not None:
+            own_capex_pre += at_shares(am_pre, {option: option_cost['capex'] / gap})
+        del option_cost
+        existing_now = existing_cost(data, yr_idx, return_cells=True)
+        existing_capex_pre = 0.0 if yr_cal_sim_pre is None else existing_cost(data, yr_cal_sim_pre - data.YR_CAL_BASE, return_cells=True)['capex_r'].values
+        existing_opex[option] = existing_now['opex_r'].values
+        existing_capex[option] = (existing_now['capex_r'].values - existing_capex_pre) / gap
+        existing_revenue[option] = ag_quantity.get_exist_renewable_capacity(data, option, yr_cal).values * data.get_renewable_price_r(prices, yr_cal)
+
+    revenue_am = entries.concat(
+        am._replace(value=am.value * (generic_revenue + own_revenue)),
+        at_existing(existing_revenue),
+    )
+
+    cost_am = entries.concat(
+        with_cost_type(am._replace(value=am.value * (generic_cost + own_opex)), 'Operating Cost'),
+        *([
+            with_cost_type(at_existing(existing_opex), 'Operating Cost'),
+            with_cost_type(am._replace(value=am.value * own_capex), 'Capital expenditure'),
+            *([with_cost_type(negative(am_pre._replace(value=am_pre.value * own_capex_pre)), 'Capital expenditure')] if am_pre is not None else []),
+            with_cost_type(at_existing(existing_capex), 'Capital expenditure'),
+        ] if renewables else []),
+    )
+
+    profit_am = entries.concat(
+        revenue_am,
+        negative(entries.sum_over(cost_am, 'Cost_type')),
+    )
+
+    am_columns = ['am', 'lm', 'lu', 'Year', 'Value', 'region', 'region_level']
+    am_rename = {'lu': 'Land-use', 'lm': 'Water_supply', 'am': 'Management Type', 'Value': 'Value ($)'}
+    save_block(revenue_am, am_rename, am_columns, 'am_revenue', ['am', 'lm', 'lu'], ('ALL', 'ALL', 'ALL'))
+
+    save_block(cost_am, am_rename, ['am', 'lm', 'lu', 'Cost_type', 'Year', 'Value', 'region', 'region_level'], 'am_cost', ['am', 'lm', 'lu', 'Cost_type'], ('ALL', 'ALL', 'ALL', 'Operating Cost'))
+
+    save_block(profit_am, am_rename, am_columns, 'am_profit', ['am', 'lm', 'lu'], ('ALL', 'ALL', 'ALL'))
+
+    # ── Non-agricultural: each share x its land use's revenue / cost at the cell; ag -> non-ag what the solver
+    #    charged (Σ over sources of cost x the moved share D, at the source's cells), over the gap ──
+    non_ag = entries.non_ag_shares(data, yr_cal)
+
+    def non_ag_times(matrix):
+        """The non-ag shares x a (cell, lu) matrix."""
+        return non_ag._replace(value=(non_ag.value * matrix[non_ag.cell, non_ag.codes['lu']]).astype(np.float32))
+
+    revenue_non_ag = non_ag_times(non_ag_revenue.get_rev_matrix(data, yr_cal, ag_rev_mrj))
+
+    cost_non_ag = non_ag_times(non_ag_cost.get_cost_matrix(data, ag_cost_mrj, yr_cal))
+
+    transition_nonag2nonag = non_ag_times(non_ag_transitions.get_nonag2nonag_transition_matrix(data) / gap)
+
+    lu, cell, value = [np.zeros(0, np.int64)], [np.zeros(0, np.int64)], [np.zeros(0)]
+    if yr_cal_sim_pre is not None:
+        source_cells = ag_transitions.get_base_dvar_mj_cell_map(data, yr_cal_sim_pre)
+        for lu_name, per_source in non_ag_transitions.get_transition_matrix_ag2nonag(data, yr_cal_sim_pre, yr_cal).items():
+            k = data.NON_AGRICULTURAL_LANDUSES.index(lu_name)
+            for (from_m, from_j), cost in per_source.items():                 # cost: (source cell,)
+                paid = cost * data.delta_dvars_ag2nonag[yr_cal][(from_m, from_j)][:, k] / gap
+                moved = np.nonzero(paid)[0]
+                lu.append(np.full(moved.size, k))
+                cell.append(source_cells[(from_m, from_j)][moved])
+                value.append(paid[moved])
+    transition_ag2nonag = entries.Entries(
+        labels={
+            'lu': data.NON_AGRICULTURAL_LANDUSES,
+        },
+        codes={
+            'lu': np.concatenate(lu),
+        },
+        cell=np.concatenate(cell),
+        value=np.concatenate(value).astype(np.float32),
+    )
+
+    profit_non_ag = entries.concat(
+        revenue_non_ag,
+        negative(cost_non_ag),
+        negative(transition_nonag2nonag),
+        negative(transition_ag2nonag),
+    )
+
+    non_ag_columns = ['lu', 'Year', 'Value', 'region', 'region_level']
+    non_ag_rename = {'lu': 'Land-use', 'Value': 'Value ($)'}
+    save_block(revenue_non_ag, non_ag_rename, non_ag_columns, 'non_ag_revenue', ['lu'], ('ALL',))
+
+    save_block(cost_non_ag, non_ag_rename, non_ag_columns, 'non_ag_cost', ['lu'], ('ALL',))
+
+    save_block(transition_nonag2nonag, non_ag_rename, non_ag_columns, 'non_ag_transition_NonAg2NonAg', ['lu'], ('ALL',))
+
+    save_block(transition_ag2nonag, non_ag_rename, non_ag_columns, 'non_ag_transition_Ag2NonAg', ['lu'], ('ALL',))
+
+    save_block(profit_non_ag, non_ag_rename, non_ag_columns, 'non_ag_profit', ['lu'], ('ALL',))
+
+    # ── The sum profit: each cell's profit per block, and over every block ──
+    by_type = {
+        'ag': entries.cell_total(profit_ag, data.NCELLS),
+        'ag-man': sum_profit_am,
+        'non-ag': entries.cell_total(profit_non_ag, data.NCELLS),
+    }
+    save_layers(
+        pd.MultiIndex.from_tuples([('ALL',), ('ag',), ('ag-man',), ('non-ag',)], names=['Type']),
+        [total.astype(np.float32) for total in [sum(by_type.values()), *by_type.values()]],
+        data.NCELLS,
+        path / f'xr_economics_sum_profit_{yr_cal}.nc',
+    )
+
+    return f"Economics (Ag+Am+NonAg+Sum) written for year {yr_cal}"
 
 
 

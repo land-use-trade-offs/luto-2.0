@@ -30,6 +30,7 @@ import os
 import time
 import traceback
 import functools
+import weakref
 from contextlib import redirect_stdout, redirect_stderr
 
 import numpy as np
@@ -44,6 +45,36 @@ from datetime import datetime
 from matplotlib import pyplot as plt
 
 import luto.settings as settings
+
+
+def cache_last_call(function):
+    """Keep `function`'s last result: called again with the same Data object (its first argument) and the same other
+    arguments, it returns that result; any other call computes anew and replaces it (one result kept, as
+    lru_cache(maxsize=1)). The Data is held weakly: the cache never keeps a Data alive (a RES1 Data is ~93 GB; a joblib
+    worker unpickles a new one for every task, a script may load several), and the result is dropped when its Data is
+    freed. The result is shared by every caller: never change it in place. `cache_clear()` forgets it, as lru_cache's.
+    The entry is one tuple, set and read whole, so threads calling at once (row_inputs' threaded get_*) at worst
+    compute twice."""
+    last = {}
+
+    def forget(data_ref):                                             # the Data is freed: drop its result, if still held
+        entry = last.get('entry')
+        if entry is not None and entry[0] is data_ref:
+            last.pop('entry', None)
+
+    @functools.wraps(function)
+    def cached(data, *args, **kwargs):
+        key = (args, tuple(sorted(kwargs.items())))
+        entry = last.get('entry')
+        if entry is not None and entry[0]() is data and entry[1] == key:
+            return entry[2]
+        last.pop('entry', None)                                       # the old result goes before the new one is computed
+        result = function(data, *args, **kwargs)
+        last['entry'] = (weakref.ref(data, forget), key, result)
+        return result
+
+    cached.cache_clear = last.clear
+    return cached
 
 
 def write_timestamp():

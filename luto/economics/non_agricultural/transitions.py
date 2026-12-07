@@ -18,7 +18,6 @@
 # LUTO2. If not, see <https://www.gnu.org/licenses/>.
 
 import numpy as np
-from functools import lru_cache
 
 import luto.tools as tools
 import luto.economics.agricultural.water as ag_water
@@ -328,7 +327,7 @@ def get_transition_matrix_ag2nonag(data: Data, base_year: int, target_year: int,
 
 
 
-@lru_cache(maxsize=1)
+@tools.cache_last_call
 def get_base_nonag_dvar_k_cell_map(data: Data, base_year: int, threshold: float = None) -> dict:
     """{k: cells} — the source cells of every base-year non-ag land use above `threshold` (default the ROUND_DECIMALS noise
     floor, the ag side's cutoff); every nonzero non-ag holding keeps its own flow vars (cached per (data, base_year))."""

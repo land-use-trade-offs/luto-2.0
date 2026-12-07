@@ -29,7 +29,7 @@ import xarray as xr
 
 from luto import settings
 from luto.data import Data
-from functools import lru_cache
+from luto import tools
 
 
 ################################################################
@@ -457,7 +457,7 @@ def get_GBF8_matrix_sr(data: Data, target_year: int) -> xr.DataArray:
 
 
 # Functions to calculate ag/ag-man biodiversity contributions
-@lru_cache(maxsize=1)
+@tools.cache_last_call
 def get_ag_biodiversity_contribution(data:Data) -> np.ndarray:
     """
     Return b_j biodiversity contribution matrices by land-use type.
@@ -471,7 +471,7 @@ def get_ag_biodiversity_contribution(data:Data) -> np.ndarray:
     return np.array(list(data.BIO_HABITAT_CONTRIBUTION_LOOK_UP.values())).astype(np.float32)
 
 
-@lru_cache(maxsize=1)
+@tools.cache_last_call
 def get_ag_management_biodiversity_contribution(
     data:Data,
     yr_cal: int,

@@ -838,11 +838,11 @@ def get_input_cache_dir() -> str:
 
 
 def clear_economics_caches():
-    """Forget what the economics functions remember of a Data (functools.lru_cache), after an option has changed it."""
+    """Forget what the economics functions remember of a Data (tools.cache_last_call), after an option has changed it."""
     for module in (ag_quantity, ag_revenue, ag_cost, ag_transitions, ag_ghg, ag_water,
                    non_ag_revenue, non_ag_cost, non_ag_transitions, non_ag_ghg, non_ag_water):
         for function in vars(module).values():
-            if hasattr(function, 'cache_clear'):                 # a function wrapped by functools.lru_cache
+            if hasattr(function, 'cache_clear'):                 # a function wrapped by tools.cache_last_call
                 function.cache_clear()
 
 

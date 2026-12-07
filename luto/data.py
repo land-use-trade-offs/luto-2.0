@@ -2321,7 +2321,7 @@ class Data:
         """The electricity price (AUD/MWh) of every cell in `yr_cal`: its state's price from `prices`
         (SOLAR_PRICES / WIND_PRICES). Raises KeyError if a cell's state has no price that year."""
         price_of_state = prices.query('Year == @yr_cal').set_index('State')['Price_AUD_per_MWh']
-        states, state_idx_of_cell = np.unique(self.REGION_STATE_NAME.astype(str), return_inverse=True)
+        state_idx_of_cell, states = pd.factorize(np.asarray(self.REGION_STATE_NAME, dtype=str), sort=True)   # np.unique's ids, ~4x faster
         return price_of_state.loc[states].to_numpy(np.float32)[state_idx_of_cell]
 
 

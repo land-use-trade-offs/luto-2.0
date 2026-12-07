@@ -34,7 +34,6 @@ import luto.settings as settings
 from luto import tools
 from luto.economics.agricultural.quantity import get_yield_pot, lvs_veg_types, get_quantity, get_exist_renewable_capacity, get_stubble_yield_pot
 from luto.settings import AG_MANAGEMENTS, AG_MANAGEMENTS_TO_LAND_USES
-from functools import lru_cache
 
 
 def get_cost_crop(data:Data, lu, lm, yr_idx):
@@ -253,7 +252,7 @@ def get_cost_matrix(data:Data, lm, yr_idx):
     return cost.fillna(0)
 
 
-@lru_cache(maxsize=1)
+@tools.cache_last_call
 def get_cost_matrices(data:Data, yr_idx, aggregate=True):
     """
     Return agricultural c_mrj matrix <unit: $/cell> as 3D Numpy array.
@@ -271,15 +270,19 @@ def get_cost_matrices(data:Data, yr_idx, aggregate=True):
     - ValueError: If the value of aggregate is neither True nor False.
     """
     
-    # Concatenate the revenue from each land management into a single Multiindex DataFrame.
-    cost_rjms = pd.concat([get_cost_matrix(data, lm, yr_idx) for lm in data.LANDMANS], axis=1)
-    
     if not aggregate:
-        return cost_rjms
+        # Concatenate the cost from each land management into a single Multiindex DataFrame.
+        return pd.concat([get_cost_matrix(data, lm, yr_idx) for lm in data.LANDMANS], axis=1)
 
-    df_jmr = cost_rjms.T.groupby(level=[0, 1]).sum()
-    arr_jmr = df_jmr.values.reshape(*(list(df_jmr.index.levshape) + [-1]))
-    return np.einsum('jmr->mrj', arr_jmr)
+    # Every (lm, lu)'s sources summed in numpy, one land management's table at a time (a column at a time: no copy of
+    # the table, no transpose), in float32 (Jinzhu 2026-12-07: every array float32; float noise accepted)
+    c_mrj = np.zeros((data.NLMS, data.NCELLS, data.N_AG_LUS), np.float32)
+    for m, lm in enumerate(data.LANDMANS):
+        c_jr = np.zeros((data.N_AG_LUS, data.NCELLS), np.float32)
+        for (lu, _, _), column in get_cost_matrix(data, lm, yr_idx).items():
+            c_jr[data.DESC2AGLU[lu]] += column.to_numpy()
+        c_mrj[m] = c_jr.T
+    return c_mrj
 
 
 

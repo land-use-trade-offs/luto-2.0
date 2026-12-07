@@ -48,9 +48,9 @@ import pandas as pd
 
 import luto.economics.agricultural.quantity as ag_quantity
 
-from functools import lru_cache
 from typing import Iterator, NamedTuple
 from luto import settings
+from luto import tools
 from luto.data import Data
 
 
@@ -83,11 +83,7 @@ class Entries(NamedTuple):
 
 
 # ── The shares of a year's solution ──────────────────────────────────────────
-# Each reader is cached on (data, yr_cal), the last call only (lru_cache, maxsize=1: one year's entries are ~150 MB at
-# RES1): writers called for the same year on the same Data object in one process read the solution once. The cached
-# entries are shared by those writers: never change their arrays in place (`_replace` with new arrays).
-
-@lru_cache(maxsize=1)
+@tools.cache_last_call
 def ag_shares(data: Data, yr_cal: int) -> Entries:
     """Every non-zero agricultural share (lm, lu) of the solution, as stored: no clean-up threshold (a crossover
     solution leaves no dust, and a barrier-only one has it cleared by SOLUTION_SHARE_FLOOR before it is stored)."""
@@ -106,7 +102,7 @@ def ag_shares(data: Data, yr_cal: int) -> Entries:
     )
 
 
-@lru_cache(maxsize=1)
+@tools.cache_last_call
 def non_ag_shares(data: Data, yr_cal: int) -> Entries:
     """Every non-zero non-agricultural share (lu) of the solution, as stored (no threshold: see `ag_shares`)."""
     cell, lu = np.nonzero(data.non_ag_dvars[yr_cal])                          # non_ag_dvars: (cell, k)
@@ -122,7 +118,7 @@ def non_ag_shares(data: Data, yr_cal: int) -> Entries:
     )
 
 
-@lru_cache(maxsize=1)
+@tools.cache_last_call
 def am_shares(data: Data, yr_cal: int) -> Entries:
     """Every non-zero ag-management share (am, lm, lu) of the solution, as stored (no threshold: see `ag_shares`).
     An option's dvar holds its own land uses in the order of `data.AG_MAN_LU_DESC[option]`,
@@ -152,7 +148,7 @@ def am_shares(data: Data, yr_cal: int) -> Entries:
     )
 
 
-@lru_cache(maxsize=1)
+@tools.cache_last_call
 def existing_capacity(data: Data, yr_cal: int) -> Entries:
     """The existing renewable capacity as ag-management shares: each renewable option's existing share of a cell, at
     lu = 'Existing Capacity' and lm = 'dry' (all of it: none at 'irr', so a sum over lm counts it once). Empty when
