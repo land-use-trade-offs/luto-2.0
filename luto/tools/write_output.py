@@ -437,32 +437,11 @@ def process_chunks(trans_xr, data, yr_cal, chunk_size, groupby_cols, value_col, 
     return pd.concat(level_frames, ignore_index=True)
 
 
-def save_flow_table_and_layers(
-    data: Data,
-    yr_cal: int,
-    flows: entries.Entries,
-    value_column: str,
-    csv_path: Path,
-    nc_path: Path,
-    csv_sign: int = 1,
-    levels: dict | None = None,
-) -> None:
-    """A transition writer's two outputs of one quantity, from its flow entries: the region table (both region levels
-    and AUSTRALIA, or the `levels` given; 'ALL' over every dim; the CSV value x `csv_sign`) and the map layers with an
-    AUSTRALIA row, one all-'ALL' zero layer when there is none (the base year: no transitions). Every non-zero row
-    and layer is written: the report applies its display cuts."""
-    dims = list(flows.labels)
-    table = entries.region_table(flows, data, yr_cal, all_dims=dims, levels=levels)
-    (
-        table
-        .assign(Value=table['Value'] * csv_sign)
-        .rename(columns={'Value': value_column})
-        [dims + ['region', value_column, 'Year', 'region_level']]
-        .replace({'dry': 'Dryland', 'irr': 'Irrigated'})
-        .to_csv(csv_path, index=False)
-    )
-    valid = entries.australia_layers(table, dims) if levels is None else pd.MultiIndex.from_frame(
-        table.query('region == "AUSTRALIA"')[dims]).sort_values()
+def save_australia_layers(data: Data, values: entries.Entries, table: pd.DataFrame, nc_path: Path) -> None:
+    """The map file of `values`: a layer for each (dims) of the table's AUSTRALIA rows (entries.australia_layers), or
+    one all-'ALL' zero layer when the table has none (the base year: no change, no transition)."""
+    dims = list(values.labels)
+    valid = entries.australia_layers(table, dims)
     if valid.empty:
         save_layers(
             pd.MultiIndex.from_tuples([tuple(['ALL'] * len(dims))], names=dims),
@@ -471,7 +450,32 @@ def save_flow_table_and_layers(
             nc_path,
         )
     else:
-        save_layers(valid, entries.layers(flows, valid, data.NCELLS), data.NCELLS, nc_path)
+        save_layers(valid, entries.layers(values, valid, data.NCELLS), data.NCELLS, nc_path)
+
+
+def save_flow_table_and_layers(
+    data: Data,
+    yr_cal: int,
+    flows: entries.Entries,
+    value_column: str,
+    csv_path: Path,
+    nc_path: Path,
+    csv_sign: int = 1,
+) -> None:
+    """A transition writer's two outputs of one quantity, from its flow entries: the region table (both region levels
+    and AUSTRALIA; 'ALL' over every dim; the CSV value x `csv_sign`) and the map layers of its AUSTRALIA rows
+    (save_australia_layers). Every non-zero row and layer is written: the report applies its display cuts."""
+    dims = list(flows.labels)
+    table = entries.region_table(flows, data, yr_cal, all_dims=dims)
+    (
+        table
+        .assign(Value=table['Value'] * csv_sign)
+        .rename(columns={'Value': value_column})
+        [dims + ['region', value_column, 'Year', 'region_level']]
+        .replace({'dry': 'Dryland', 'irr': 'Irrigated'})
+        .to_csv(csv_path, index=False)
+    )
+    save_australia_layers(data, flows, table, nc_path)
 
 
 def save_flow_layers(layer_builder, valid_mi, dims, ncells, save_path):
@@ -1673,221 +1677,119 @@ def write_transition_ag2ag(data: Data, yr_cal: int, path: str | Path, yr_cal_sim
     return f"Agricultural to agricultural transition changes written for year {yr_cal}"
 
 
-def write_transition_ag2nonag(data: Data, yr_cal, path, yr_cal_sim_pre=None):
-    """Ag→non-ag transition reporting from the solved per-source flow deltas.
-
-    Every quantity is the TRUE flow `Σ_src leaf[src]·D[src]` over the solved delta dict
-    `data.delta_dvars_ag2nonag[yr_cal]` ({(from_m, from_j): [local_r, k]} over each source's
-    cells at the previous simulated year) — exact per-source from→to attribution, replacing the old
-    `base-composition × target-dvar × per-unit` approximation (which also double-weighted GHG/water:
-    per-unit × delta AND × target dvar):
-      - Area  : D × REAL_AREA                          ha converted from ag source → non-ag k
-      - Cost  : per-source ag2nonag cost leaves × D    $ paid, per Cost-type (≡ solver charge)
-      - GHG   : non-ag GHG matrix × D                  t CO2e on the newly converted area
-      - Water : non-ag net-yield matrix × D            ML yield change on the newly converted area
-    All annualised by `gap`. At the base year: header-only CSVs + one all-'ALL' zero layer per NetCDF.
-    See docs/FINDINGS.md, 20260702.
-    """
-
+def write_transition_ag2nonag(data: Data, yr_cal: int, path: str | Path, yr_cal_sim_pre: int | None = None) -> str:
+    """Ag -> non-ag transitions over the period since the previous simulated year, from the solved per-source flows
+    (data.delta_dvars_ag2nonag[yr_cal]: {(from lm, from lu): [the source's cells, to non-ag lu]}, each a share of a
+    cell converted; non-ag land is dryland), every one the exact per-source from -> to the solver priced:
+      - Area  : share x REAL_AREA                          ha converted
+      - Cost  : share x each cost type of the conversion   $ paid (the solver's charge), per Cost-type
+      - GHG   : share x the non-ag GHG of the target       t CO2e on the converted area
+      - Water : share x the non-ag net yield               ML yield change on the converted area
+    Annualised by `gap`. For each: the region table and the layers with an AUSTRALIA row (save_flow_table_and_layers);
+    at the base year header-only CSVs and one all-'ALL' zero layer. See docs/FINDINGS.md, 20260702."""
+    path = Path(path)
     yr_idx = yr_cal - data.YR_CAL_BASE
-    gap = get_year_gap(data, yr_cal)  # annualise: divide period value matrices by this
+    gap = get_year_gap(data, yr_cal)
 
-    simulated_year_list = sorted(data.lumaps.keys())
-    yr_idx_sim = simulated_year_list.index(yr_cal)
-    yr_cal_sim_pre = simulated_year_list[yr_idx_sim - 1] if yr_cal_sim_pre is None else yr_cal_sim_pre
+    # ── The flows: every non-zero share converted out of each (lm, lu) source of the previous simulated year ──
+    flows = []
+    if yr_cal != data.YR_CAL_BASE:
+        if yr_cal_sim_pre is None:
+            simulated_years = sorted(data.lumaps)
+            yr_cal_sim_pre = simulated_years[simulated_years.index(yr_cal) - 1]
+        cost_by_lu = non_ag_transitions.get_transition_matrix_ag2nonag(data, yr_cal_sim_pre, yr_cal, separate=True)  # {non-ag lu: {(from lm, from lu): {Cost-type: (the source's cells,)}}}
+        ghg_rk = non_ag_ghg.get_ghg_matrix(data, ag_ghg.get_ghg_matrices(data, yr_idx, aggregate=True)).astype(np.float32)
+        water_rk = non_ag_water.get_w_net_yield_matrix(data, ag_water.get_wreq_matrices(data, yr_idx), yr_idx).astype(np.float32)
+        for (from_m, from_j), cells in ag_transitions.get_base_dvar_mj_cell_map(data, yr_cal_sim_pre).items():
+            delta = data.delta_dvars_ag2nonag[yr_cal][(from_m, from_j)]                  # (the source's cells, to non-ag lu)
+            r, to_k = np.nonzero(delta)
+            flows.append((from_m, from_j, cells, np.zeros_like(r), r, to_k, delta[r, to_k]))   # to lm: 'dry'
 
-    lm_names    = list(data.LANDMANS)
-    ag_names    = list(data.AGRICULTURAL_LANDUSES)
-    nonag_names = list(data.NON_AGRICULTURAL_LANDUSES)
-
-    if yr_cal == data.YR_CAL_BASE:
-        mj_cell_map, dvar_D = {}, {}
-        ag2nonag_cost_mat, ghg_rk_full, water_rk_full = {}, None, None
-    else:
-        mj_cell_map = ag_transitions.get_base_dvar_mj_cell_map(data, yr_cal_sim_pre)
-        dvar_D      = data.delta_dvars_ag2nonag[yr_cal]      # always present for a solved year
-        ag2nonag_cost_mat = non_ag_transitions.get_transition_matrix_ag2nonag(
-            data, yr_cal_sim_pre, yr_cal, separate=True)     # {lu_name: {(fm,fj): {Cost-type: (n,)}}}
-        ag_g_mrj      = ag_ghg.get_ghg_matrices(data, yr_idx, aggregate=True)
-        ghg_rk_full   = non_ag_ghg.get_ghg_matrix(data, ag_g_mrj).astype(np.float32)
-        ag_w_mrj      = ag_water.get_wreq_matrices(data, yr_idx)
-        water_rk_full = non_ag_water.get_w_net_yield_matrix(
-            data, ag_w_mrj, yr_idx).astype(np.float32)
-
-    # Region groupings (sorted unique names + integer codes, matching process_chunks).
-    reg_info = []
-    for level, labels in (('region_state', data.REGION_STATE_NAME), ('region_NRM', data.REGION_NRM_NAME)):
-        uniq, codes = np.unique(labels, return_inverse=True)
-        reg_info.append((level, codes, uniq))
-
-    def _flow_report(leaf_fn, type_dim, dims, value_col):
-        """Aggregate `leaf × D / gap` over all ag sources (leaves are (n, N_NON_AG_LUS)).
-
-        Mirrors write_transition_ag2ag's engine for the rk target family. Non-ag targets are always
-        dryland, so 'To-water-supply' (when present in dims) is the literal 'dry'.
-        Returns (region_df, layer_builder).
-        """
-        rows = []
-        for (fm, fj), cells in mj_cell_map.items():
-            D = dvar_D[(fm, fj)]                                             # (n, N_NON_AG_LUS)
-            for tname, leaf in leaf_fn(fm, fj, cells).items():
-                q = (leaf * D) / gap                                         # (n, N_NON_AG_LUS)
-                key_from = {'From-water-supply': lm_names[fm], 'From-land-use': ag_names[fj]}
-                if 'To-water-supply' in dims:
-                    key_from['To-water-supply'] = 'dry'
-                if type_dim:
-                    key_from[type_dim] = tname
-                for level, codes, uniq in reg_info:
-                    sums = np.zeros((len(uniq), len(nonag_names)))
-                    np.add.at(sums, codes[cells], q)
-                    for ri, k in np.argwhere(np.abs(sums) > 0):
-                        rows.append({**key_from, 'To-land-use': nonag_names[k], 'region_level': level,
-                                     'region': uniq[ri], value_col: float(sums[ri, k])})
-
-        col_order = dims + ['region', value_col, 'Year', 'region_level']
-        if not rows:
-            region_df = pd.DataFrame(columns=col_order)
-        else:
-            leaf_df = pd.DataFrame(rows)
-            frames = []
-            for n_all in range(len(dims) + 1):
-                for combo in combinations(dims, n_all):
-                    g = leaf_df.copy()
-                    for c in combo:
-                        g[c] = 'ALL'
-                    frames.append(g.groupby(['region_level', 'region'] + dims, as_index=False)[value_col].sum())
-            region_df = pd.concat(frames, ignore_index=True)
-            region_df = region_df[np.abs(region_df[value_col]) > 1]         # match process_chunks filter
-            region_df = region_df.assign(Year=yr_cal)[col_order]
-
-        def layer_builder(valid_keys):
-            arrays = {key: np.zeros(data.NCELLS, dtype=np.float32) for key in valid_keys}
-            for (fm, fj), cells in mj_cell_map.items():
-                D = dvar_D[(fm, fj)]
-                for tname, leaf in leaf_fn(fm, fj, cells).items():
-                    q = (leaf * D) / gap
-                    for key in valid_keys:
-                        kd = dict(zip(dims, key))
-                        if kd.get('From-water-supply', 'ALL') not in ('ALL', lm_names[fm]):
-                            continue
-                        if kd.get('From-land-use', 'ALL') not in ('ALL', ag_names[fj]):
-                            continue
-                        if kd.get('To-water-supply', 'ALL') not in ('ALL', 'dry'):
-                            continue
-                        if type_dim and kd[type_dim] not in ('ALL', tname):
-                            continue
-                        tl = kd.get('To-land-use', 'ALL')
-                        v = q[:, nonag_names.index(tl)] if tl != 'ALL' else q.sum(axis=1)
-                        arrays[key][cells] += v                              # cells unique per source
-            return arrays
-
-        return region_df, layer_builder
-
-    def _save_layers(layer_builder, valid_mi, dims, fname):
-        save_flow_layers(layer_builder, valid_mi, dims, data.NCELLS, Path(path) / fname)
-
-    # ==================== Transitions - Area ====================
-    dims_area = ['From-water-supply', 'To-water-supply', 'From-land-use', 'To-land-use']
-
-    def leaf_area(fm, fj, cells):
-        return {None: np.broadcast_to(data.REAL_AREA.sel(cell=cells).values[:, None],
-                                      (len(cells), len(nonag_names)))}
-
-    area_region, area_layers = _flow_report(leaf_area, None, dims_area, 'Transition Area (ha)')
-    area_AUS = (
-        area_region.groupby(['region_level'] + dims_area + ['Year'])['Transition Area (ha)'].sum()
-        .reset_index()
-        .assign(region='AUSTRALIA')
-        .query('`Transition Area (ha)` > 1')            # Skip transitions under 1 ha at national level
-    )
-    valid_area_layers = pd.MultiIndex.from_frame(
-        area_AUS[dims_area].drop_duplicates()
-    ).sort_values()
-
-    pd.concat([area_region, area_AUS]
-        ).replace({'dry': 'Dryland', 'irr': 'Irrigated'}
-        ).to_csv(Path(path) / f'transition_ag2nonag_area_{yr_cal}.csv', index=False)
-    _save_layers(area_layers, valid_area_layers, dims_area, f'xr_transition_ag2nonag_area_{yr_cal}.nc')
-
-    # ==================== Transitions - Cost ====================
-    dims_cost = ['From-land-use', 'To-land-use', 'Cost-type']
-
-    def leaf_cost(fm, fj, cells):
-        out = {}
-        for lu_name, per_src in ag2nonag_cost_mat.items():
-            k = nonag_names.index(lu_name)
-            comps = per_src.get((fm, fj))
-            if comps is None:
+    def cost_of(from_m, from_j, cells, to_m, r, to_k):
+        """Each flow's cost per unit share, per cost type: the cost of its target non-ag land use from this source."""
+        cost = {}
+        for lu_name, cost_by_source in cost_by_lu.items():
+            if (from_m, from_j) not in cost_by_source:                               # a non-ag land use this source cannot convert to
                 continue
-            for cost_type, cost_r in comps.items():
-                a = out.setdefault(cost_type, np.zeros((len(cells), len(nonag_names)), dtype=np.float32))
-                a[:, k] = cost_r
-        return out
+            to_this_lu = to_k == data.NON_AGRICULTURAL_LANDUSES.index(lu_name)
+            for cost_type, cost_r in cost_by_source[(from_m, from_j)].items():
+                cost.setdefault(cost_type, np.zeros(len(r), np.float32))[to_this_lu] = cost_r[r[to_this_lu]]
+        return cost
 
-    cost_region, cost_layers = _flow_report(leaf_cost, 'Cost-type', dims_cost, 'Cost ($)')
-    cost_AUS = (
-        cost_region.groupby(['region_level'] + dims_cost + ['Year'])['Cost ($)'].sum()
-        .reset_index()
-        .assign(region='AUSTRALIA')
-        # engine='python': the default (partial-numexpr) engine crashes on abs() for small frames
-        .query('abs(`Cost ($)`) > 1000', engine='python')   # Skip transitions under $1,000 at national level
+    # ── Area ──
+    save_flow_table_and_layers(
+        data,
+        yr_cal,
+        entries.flow_entries(
+            flows,
+            {
+                'From-water-supply': data.LANDMANS,
+                'To-water-supply': ['dry'],
+                'From-land-use': data.AGRICULTURAL_LANDUSES,
+                'To-land-use': data.NON_AGRICULTURAL_LANDUSES,
+            },
+            lambda from_m, from_j, cells, to_m, r, to_k: {None: data.REAL_AREA.values[cells[r]]},
+            gap,
+        ),
+        'Transition Area (ha)',
+        path / f'transition_ag2nonag_area_{yr_cal}.csv',
+        path / f'xr_transition_ag2nonag_area_{yr_cal}.nc',
     )
-    valid_cost_layers = pd.MultiIndex.from_frame(
-        cost_AUS[dims_cost].drop_duplicates()
-    ).sort_values()
 
-    pd.concat([cost_AUS, cost_region]
-        ).infer_objects(copy=False
-        ).replace({'dry': 'Dryland', 'irr': 'Irrigated'}
-        ).to_csv(Path(path) / f'transition_ag2nonag_cost_{yr_cal}.csv', index=False)
-    _save_layers(cost_layers, valid_cost_layers, dims_cost, f'xr_transition_ag2nonag_cost_{yr_cal}.nc')
-
-    # ==================== Transitions - GHG ====================
-    dims_ghg = ['From-land-use', 'To-land-use']
-
-    def leaf_ghg(fm, fj, cells):
-        return {None: ghg_rk_full[cells, :]}
-
-    ghg_region, ghg_layers = _flow_report(leaf_ghg, None, dims_ghg, 'Value (t CO2e)')
-    ghg_AUS = (
-        ghg_region.groupby(['region_level'] + dims_ghg + ['Year'])['Value (t CO2e)'].sum()
-        .reset_index()
-        .assign(region='AUSTRALIA')
-        # engine='python': the default (partial-numexpr) engine crashes on abs() for small frames
-        .query('abs(`Value (t CO2e)`) > 1e-3', engine='python')
+    # ── Cost ──
+    save_flow_table_and_layers(
+        data,
+        yr_cal,
+        entries.flow_entries(
+            flows,
+            {
+                'From-land-use': data.AGRICULTURAL_LANDUSES,
+                'To-land-use': data.NON_AGRICULTURAL_LANDUSES,
+                'Cost-type': None,
+            },
+            cost_of,
+            gap,
+        ),
+        'Cost ($)',
+        path / f'transition_ag2nonag_cost_{yr_cal}.csv',
+        path / f'xr_transition_ag2nonag_cost_{yr_cal}.nc',
     )
-    valid_ghg_layers = pd.MultiIndex.from_frame(
-        ghg_AUS[dims_ghg].drop_duplicates()
-    ).sort_values()
 
-    pd.concat([ghg_AUS, ghg_region]
-        ).infer_objects(copy=False
-        ).replace({'dry': 'Dryland', 'irr': 'Irrigated'}
-        ).to_csv(Path(path) / f'transition_ag2nonag_ghg_{yr_cal}.csv', index=False)
-    _save_layers(ghg_layers, valid_ghg_layers, dims_ghg, f'xr_transition_ag2nonag_ghg_{yr_cal}.nc')
-
-    # ==================== Transitions - Water ====================
-    dims_water = ['From-land-use', 'To-land-use']
-
-    def leaf_water(fm, fj, cells):
-        return {None: water_rk_full[cells, :]}
-
-    water_region, water_layers = _flow_report(leaf_water, None, dims_water, 'Water Yield Change (ML)')
-    water_AUS = (
-        water_region.groupby(['region_level'] + dims_water + ['Year'])['Water Yield Change (ML)'].sum()
-        .reset_index()
-        .assign(region='AUSTRALIA')
+    # ── GHG ──
+    save_flow_table_and_layers(
+        data,
+        yr_cal,
+        entries.flow_entries(
+            flows,
+            {
+                'From-land-use': data.AGRICULTURAL_LANDUSES,
+                'To-land-use': data.NON_AGRICULTURAL_LANDUSES,
+            },
+            lambda from_m, from_j, cells, to_m, r, to_k: {None: ghg_rk[cells[r], to_k]},
+            gap,
+        ),
+        'Value (t CO2e)',
+        path / f'transition_ag2nonag_ghg_{yr_cal}.csv',
+        path / f'xr_transition_ag2nonag_ghg_{yr_cal}.nc',
     )
-    water_AUS = water_AUS.loc[water_AUS['Water Yield Change (ML)'].abs() > 1e3]
 
-    valid_water_layers = pd.MultiIndex.from_frame(
-        water_AUS[dims_water].drop_duplicates()
-    ).sort_values()
-
-    pd.concat([water_region, water_AUS]
-        ).replace({'dry': 'Dryland', 'irr': 'Irrigated'}
-        ).to_csv(Path(path) / f'transition_ag2nonag_water_{yr_cal}.csv', index=False)
-    _save_layers(water_layers, valid_water_layers, dims_water, f'xr_transition_ag2nonag_water_{yr_cal}.nc')
+    # ── Water ──
+    save_flow_table_and_layers(
+        data,
+        yr_cal,
+        entries.flow_entries(
+            flows,
+            {
+                'From-land-use': data.AGRICULTURAL_LANDUSES,
+                'To-land-use': data.NON_AGRICULTURAL_LANDUSES,
+            },
+            lambda from_m, from_j, cells, to_m, r, to_k: {None: water_rk[cells[r], to_k]},
+            gap,
+        ),
+        'Water Yield Change (ML)',
+        path / f'transition_ag2nonag_water_{yr_cal}.csv',
+        path / f'xr_transition_ag2nonag_water_{yr_cal}.nc',
+    )
 
     return f"Agricultural to non-agricultural transition written for year {yr_cal}"
 
