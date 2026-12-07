@@ -274,15 +274,7 @@ def get_cost_matrices(data:Data, yr_idx, aggregate=True):
         # Concatenate the cost from each land management into a single Multiindex DataFrame.
         return pd.concat([get_cost_matrix(data, lm, yr_idx) for lm in data.LANDMANS], axis=1)
 
-    # Every (lm, lu)'s sources summed in numpy, one land management's table at a time (a column at a time: no copy of
-    # the table, no transpose), in float32 (Jinzhu 2026-12-07: every array float32; float noise accepted)
-    c_mrj = np.zeros((data.NLMS, data.NCELLS, data.N_AG_LUS), np.float32)
-    for m, lm in enumerate(data.LANDMANS):
-        c_jr = np.zeros((data.N_AG_LUS, data.NCELLS), np.float32)
-        for (lu, _, _), column in get_cost_matrix(data, lm, yr_idx).items():
-            c_jr[data.DESC2AGLU[lu]] += column.to_numpy()
-        c_mrj[m] = c_jr.T
-    return c_mrj
+    return tools.sum_sources_to_mrj(data, (get_cost_matrix(data, lm, yr_idx) for lm in data.LANDMANS))
 
 
 

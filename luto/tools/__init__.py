@@ -128,6 +128,18 @@ def get_base_held(dvar: np.ndarray) -> np.ndarray:
     return np.where(dvar > 10 ** (-settings.ROUND_DECIMALS), dvar, 0).astype(np.float32)
 
 
+def sum_sources_to_mrj(data, tables_by_lm) -> np.ndarray:
+    """One land management's table at a time, in `data.LANDMANS` order, each with (lu, lm, source) columns over the
+    cells: every land use's sources summed, as an (lm, cell, lu) float32 array."""
+    out_mrj = np.zeros((data.NLMS, data.NCELLS, data.N_AG_LUS), np.float32)
+    for m, table in enumerate(tables_by_lm):
+        out_jr = np.zeros((data.N_AG_LUS, data.NCELLS), np.float32)        # summed per land use, then laid as (cell, lu)
+        for (lu, _lm, _source), column in table.items():
+            out_jr[data.DESC2AGLU[lu]] += column.to_numpy()
+        out_mrj[m] = out_jr.T
+    return out_mrj
+
+
 def lumap2ag_l_mrj(lumap, lmmap):
     """
     Return land-use maps in decision-variable (X_mrj) format.
