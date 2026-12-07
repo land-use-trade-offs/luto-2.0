@@ -752,25 +752,32 @@ def write_dvar_area(data: Data, yr_cal: int, path: str | Path) -> str:
 
     ag = entries.ag_shares(data, yr_cal)
     area_ag = ag._replace(value=ag.value * real_area[ag.cell])
+
     non_ag = entries.non_ag_shares(data, yr_cal)
     area_non_ag = non_ag._replace(value=non_ag.value * real_area[non_ag.cell])
+
     am = entries.concat(entries.am_shares(data, yr_cal), entries.existing_capacity(data, yr_cal))
     area_am = am._replace(value=am.value * real_area[am.cell])
 
     # ── Tables ──
     ag_table = entries.region_table(area_ag, data, yr_cal, all_dims=['lm'])
+
     non_ag_table = entries.region_table(area_non_ag, data, yr_cal, all_dims=[])
+
     am_table = entries.region_table(area_am, data, yr_cal, all_dims=['lm', 'lu'])
+
     save_csv(
         ag_table,
         {'lu': 'Land-use', 'lm': 'Water_supply', 'Value': 'Area (ha)'},
         path / f'area_agricultural_landuse_{yr_cal}.csv',
     )
+
     save_csv(
         non_ag_table,
         {'lu': 'Land-use', 'Value': 'Area (ha)'},
         path / f'area_non_agricultural_landuse_{yr_cal}.csv',
     )
+
     save_csv(
         am_table,
         {'lu': 'Land-use', 'lm': 'Water_supply', 'am': 'Type', 'Value': 'Area (ha)'},
@@ -889,7 +896,9 @@ def write_quantity(data: Data, yr_cal: int, path: str | Path) -> str:
     # ── The quantity of each product per cell (as data.get_potential_production_lyr computes it) ──
     yr_idx = yr_cal - data.YR_CAL_BASE
     ag_q_mrp = ag_quantity.get_quantity_matrices(data, yr_idx).astype(np.float32)                      # (lm, cell, product)
+
     non_ag_q_crk = non_ag_quantity.get_quantity_matrix(data, ag_q_mrp).astype(np.float32)            # (Commodity, cell, lu)
+
     am_q_mrp = ag_quantity.get_agricultural_management_quantity_matrices(data, ag_q_mrp, yr_idx)      # {option: (lm, cell, product)}
 
     # ── Production entries ──
@@ -918,8 +927,11 @@ def write_quantity(data: Data, yr_cal: int, path: str | Path) -> str:
 
     # ── Table ──
     ag_table = entries.region_table(production_ag, data, yr_cal, all_dims=['lm'])
+
     non_ag_table = entries.region_table(production_non_ag, data, yr_cal, all_dims=[])
+
     am_table = entries.region_table(production_am, data, yr_cal, all_dims=['lm', 'Commodity'])
+
     (
         pd.concat([
             ag_table.assign(Type='Agricultural'),
