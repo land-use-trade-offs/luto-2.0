@@ -400,10 +400,6 @@ window.ChartService = {
     },
     Transition: {
       Area: {
-        start_end: {
-          path: "data/Transition_start_end_area.js",
-          name: "Transition_start_end_area",
-        },
         Ag2Ag: {
           path: "data/Transition_ag2ag_area.js",
           name: "Transition_ag2ag_area",
