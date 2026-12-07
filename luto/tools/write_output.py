@@ -2448,14 +2448,14 @@ def write_ghg(data: Data, yr_cal: int, path: str | Path) -> str:
     )
 
     # ── Agricultural: each (lm, lu) share x the coefficient of every source of that (lm, lu) ──
-    ag_coefficients = ag_ghg.get_ghg_matrices(data, yr_idx, aggregate=False)     # DataFrame: cell x (source, lm, lu)
+    ag_coefficients = ag_ghg.get_ghg_matrices(data, yr_idx, aggregate=False)     # {(source, lm, lu): (cell,) t CO2e}
     ag = entries.ag_shares(data, yr_cal)
     lm_lu = pd.MultiIndex.from_tuples(
-        sorted({(lm, lu) for _, lm, lu in ag_coefficients.columns}),
+        sorted({(lm, lu) for _, lm, lu in ag_coefficients}),
         names=['lm', 'lu'],
     )
     at_lm_lu = dict(zip(lm_lu, entries.layer_entries(ag, lm_lu)))
-    sources = sorted({GHG_NAMES[source] for source, _, _ in ag_coefficients.columns})
+    sources = sorted({GHG_NAMES[source] for source, _, _ in ag_coefficients})
     parts = []                                                       # (lm, source, lu, cell, t CO2e) of each column
     for (source, lm, lu), coefficient in ag_coefficients.items():
         at = at_lm_lu[(lm, lu)]
@@ -2464,7 +2464,7 @@ def write_ghg(data: Data, yr_cal: int, path: str | Path) -> str:
             np.full(at.size, sources.index(GHG_NAMES[source])),
             ag.codes['lu'][at],
             ag.cell[at],
-            ag.value[at] * coefficient.values[ag.cell[at]],
+            ag.value[at] * coefficient[ag.cell[at]],
         ))
     lm, source, lu, cell, value = (np.concatenate(field) for field in zip(*parts))
     ghg_ag = entries.Entries(
