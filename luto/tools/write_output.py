@@ -215,14 +215,13 @@ def save2nc(in_xr: xr.DataArray, save_path: str, value_range: np.ndarray | None 
     """
     CF-encode and write a complete (layer × cell) DataArray to save_path.
 
-    If in_xr is dask-backed it is computed once before writing — no repeated
-    graph traversal.
+    A dask-backed array is written chunk by chunk (to_netcdf stores the whole graph in one pass, every chunk computed
+    once), so a file joined from parts (save_layers) never sits in memory whole.
 
     value_range: (n_layers, 2), each layer's colour range [low, high] (save_layers computes it), stored as the
     variable value_range(layer, bound) beside `data`; the report groups the layers' ranges as it needs. None: no
     range (a file whose range the report takes elsewhere).
     """
-    in_xr = in_xr.compute()
     n_cells  = in_xr.sizes['cell']
     mi_names = [c for c in in_xr.coords if c not in ('layer', 'cell') and 'layer' in in_xr[c].dims]
 
@@ -242,6 +241,11 @@ def save2nc(in_xr: xr.DataArray, save_path: str, value_range: np.ndarray | None 
     ds.to_netcdf(save_path, encoding=enc)
 
 
+#: The layers save_layers holds at once: 64 x 26 MB at RES1. A file with more (GBF3 / GBF4 / GBF8: every item) is
+#: written in parts of this many layers.
+SAVE_LAYERS_BATCH = 64
+
+
 def save_layers(
     layer_index: pd.MultiIndex,
     layers: Iterable[np.ndarray],
@@ -250,24 +254,53 @@ def save_layers(
     codes: set = frozenset(),
 ) -> None:
     """Write map layers to a (layer, cell) NetCDF with save2nc: `layers` yields each layer of `layer_index`, in order,
-    as a (n_cells,) array, each placed as one row of the file's float32 array as it comes.
+    as a (n_cells,) array.
 
     Each layer's colour range is stored beside it: the [0.5 %, 99.5 %] quantiles of its finite non-zero values. NaN
     for a layer with no such value, and for the layers `codes` names (they hold category codes, a mosaic: the
-    dominant land use / option of each cell, not values)."""
-    stack = np.empty((len(layer_index), n_cells), dtype=np.float32)
-    value_range = np.full((len(layer_index), 2), np.nan, dtype=np.float32)
-    for position, (label, values) in enumerate(zip(layer_index, layers)):
-        stack[position] = values
-        non_zero = values[np.isfinite(values) & (values != 0)]
-        if label not in codes and non_zero.size:
-            value_range[position] = np.quantile(non_zero, [0.005, 0.995])
-    stack = xr.DataArray(
-        stack,
-        dims=['layer', 'cell'],
-        coords={'cell': np.arange(n_cells)},
-    ).assign_coords(xr.Coordinates.from_pandas_multiindex(layer_index, 'layer'))
-    save2nc(stack, save_path, value_range)
+    dominant land use / option of each cell, not values).
+
+    The layers are held SAVE_LAYERS_BATCH at a time. A file of more is written batch by batch to part files beside it
+    (<name>.part0000.nc, ...), each with its layers' ranges, and joined into the file (join_layer_files): memory is one
+    batch whatever the number of layers."""
+    save_path = Path(save_path)
+    batch = np.empty((min(SAVE_LAYERS_BATCH, len(layer_index)), n_cells), dtype=np.float32)
+    layer_iter = iter(layers)
+    part_paths = []
+    for start in range(0, len(layer_index), SAVE_LAYERS_BATCH):
+        labels = layer_index[start:start + SAVE_LAYERS_BATCH]
+        value_range = np.full((len(labels), 2), np.nan, dtype=np.float32)
+        for offset, (label, values) in enumerate(zip(labels, layer_iter)):
+            batch[offset] = values
+            non_zero = values[np.isfinite(values) & (values != 0)]
+            if label not in codes and non_zero.size:
+                value_range[offset] = np.quantile(non_zero, [0.005, 0.995])
+        part = xr.DataArray(
+            batch[:len(labels)],
+            dims=['layer', 'cell'],
+            coords={'cell': np.arange(n_cells)},
+        ).assign_coords(xr.Coordinates.from_pandas_multiindex(labels, 'layer'))
+        if len(layer_index) <= SAVE_LAYERS_BATCH:                            # one batch: the file itself
+            save2nc(part, save_path, value_range)
+            return
+        part_paths.append(save_path.with_name(f'{save_path.stem}.part{len(part_paths):04d}.nc'))
+        save2nc(part, part_paths[-1], value_range)
+    join_layer_files(part_paths, save_path)
+
+
+def join_layer_files(part_paths: list[Path], save_path: str | Path) -> None:
+    """Join map files written by save_layers (the same layer levels) along `layer`, in the order given, into one file,
+    their layers' ranges with them, and delete the parts. The parts are read one layer at a time (dask), so memory is
+    one layer whatever their number."""
+    part_files = [cfxr.decode_compress_to_multi_index(xr.open_dataset(part_path, chunks={}), 'layer') for part_path in part_paths]
+    save2nc(
+        xr.concat([part_file['data'] for part_file in part_files], dim='layer'),
+        save_path,
+        np.concatenate([part_file['value_range'].values for part_file in part_files]),
+    )
+    for part_file, part_path in zip(part_files, part_paths):
+        part_file.close()
+        Path(part_path).unlink()
 
 
 def chunk_unify_size(da: xr.DataArray, target_mb: float = 10.0) -> xr.DataArray:
