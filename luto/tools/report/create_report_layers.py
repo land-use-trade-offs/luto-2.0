@@ -1185,9 +1185,8 @@ def save_report_layer(raw_data_dir: str):
 
     # Transitions Area (Ag2Ag)
     files_transition_area_ag2ag = files.query('base_name == "xr_transition_ag2ag_area"')
-    trans_area_ag2ag_magnitudes = cell_magnitudes['transition_area']['ag2ag']
-    trans_area_ag2ag_min_max = (min(trans_area_ag2ag_magnitudes), max(trans_area_ag2ag_magnitudes))
-    get_map2json(files_transition_area_ag2ag, None, trans_area_ag2ag_min_max, f'{SAVE_DIR}/map_layers/map_transition_area_ag2ag.js')
+    trans_area_ag2ag_min_max = value_range(files_transition_area_ag2ag)
+    get_map2json(files_transition_area_ag2ag, None, trans_area_ag2ag_min_max, f'{SAVE_DIR}/map_layers/map_transition_area_ag2ag.js', min_layer_total=1)        # display cut: 1 ha
     print('│   ├── Transition Area (Ag2Ag) layer saved.')
 
 
@@ -1202,7 +1201,7 @@ def save_report_layer(raw_data_dir: str):
     # Transitions Cost (Ag2Ag)
     files_transition_cost_ag2ag = files.query('base_name == "xr_transition_ag2ag_cost"')
     trans_cost_ag2ag_min_max = value_range(files.query('base_name == "xr_economics_ag_transition_Ag2Ag"'))
-    get_map2json(files_transition_cost_ag2ag, None, trans_cost_ag2ag_min_max, f'{SAVE_DIR}/map_layers/map_transition_cost_ag2ag.js')
+    get_map2json(files_transition_cost_ag2ag, None, trans_cost_ag2ag_min_max, f'{SAVE_DIR}/map_layers/map_transition_cost_ag2ag.js', min_layer_total=1e4)     # display cut: $10,000
     print('│   ├── Transition Cost (Ag2Ag) layer saved.')
 
 

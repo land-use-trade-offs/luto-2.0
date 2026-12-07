@@ -2547,6 +2547,7 @@ def process_transition_data(files, SAVE_DIR):
 
     trans_area_df = (
         _read_concat(trans_area_files['path'])
+        .query('abs(`Transition Area (ha)`) > 1', engine='python')     # display cut: rows of 1 ha or less not shown (the writer applied it before 2026-12-08)
         .replace(RENAME_AM_NON_AG)
         .infer_objects(copy=False)
         .round({'Transition Area (ha)': 2})
@@ -2709,6 +2710,7 @@ def process_transition_data(files, SAVE_DIR):
     if not trans_cost_ag2ag_files.empty:
         trans_cost_ag2ag_df = (
             _read_concat(trans_cost_ag2ag_files['path'])
+            .query('abs(`Cost ($)`) > 1', engine='python')     # display cut: rows of $1 or less not shown (the writer cut them before 2026-12-08)
             .replace(RENAME_AM_NON_AG)
             .infer_objects(copy=False)
             .round({'Cost ($)': 2})

@@ -259,6 +259,50 @@ def by_product(shares: Entries, data: Data) -> tuple[Entries, np.ndarray]:
     return production, product
 
 
+def flow_entries(flows: list, labels: dict, value_of, gap: int) -> Entries:
+    """The solved transition flows of a period as Entries, one entry per flow and value type.
+
+    flows: one tuple per source, (from_m, from_j, cells, to_m, r, to_j, share): the source's land management and land
+    use codes, its cells, and each flow out of it, from the solved deltas' non-zero positions — the target's land
+    management and land use codes, the flow's position r in `cells`, the share moved.
+    labels: {dim: labels} of the Entries, the dims in order, among 'From-water-supply' (from_m), 'To-water-supply'
+    (to_m), 'From-land-use' (from_j), 'To-land-use' (to_j) and one '<what>-type' dim, whose labels are left None: they
+    are the types value_of returns, in the order they first appear.
+    value_of(from_m, from_j, cells, to_m, r, to_j): {type (None without a type dim): each flow's value per unit share}.
+
+    An entry's value is value per unit share x the share / gap (an annual rate over the period); a flow whose value is
+    0 has no entry."""
+    type_dim = next((dim for dim in labels if dim.endswith('-type')), None)
+    type_names = []
+    code_of = {
+        'From-water-supply': [np.zeros(0, np.int64)],
+        'To-water-supply': [np.zeros(0, np.int64)],
+        'From-land-use': [np.zeros(0, np.int64)],
+        'To-land-use': [np.zeros(0, np.int64)],
+        type_dim: [np.zeros(0, np.int64)],
+    }
+    cell, value = [np.zeros(0, np.int64)], [np.zeros(0, np.float32)]
+    for from_m, from_j, cells, to_m, r, to_j, share in flows:
+        for type_name, per_share in value_of(from_m, from_j, cells, to_m, r, to_j).items():
+            if type_name not in type_names:
+                type_names.append(type_name)
+            flow_value = (per_share * share / gap).astype(np.float32)
+            on = flow_value != 0
+            code_of['From-water-supply'].append(np.full(on.sum(), from_m))
+            code_of['To-water-supply'].append(to_m[on])
+            code_of['From-land-use'].append(np.full(on.sum(), from_j))
+            code_of['To-land-use'].append(to_j[on])
+            code_of[type_dim].append(np.full(on.sum(), type_names.index(type_name)))
+            cell.append(cells[r[on]])
+            value.append(flow_value[on])
+    return Entries(
+        labels={dim: type_names if dim == type_dim else list(dim_labels) for dim, dim_labels in labels.items()},
+        codes={dim: np.concatenate(code_of[dim]) for dim in labels},
+        cell=np.concatenate(cell),
+        value=np.concatenate(value),
+    )
+
+
 def cell_total(entries: Entries, n_cells: int) -> np.ndarray:
     """Σ value per cell (float64), every cell."""
     return np.bincount(entries.cell, weights=entries.value, minlength=n_cells)
