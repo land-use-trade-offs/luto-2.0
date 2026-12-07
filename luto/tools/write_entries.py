@@ -324,7 +324,8 @@ def dominant(entries: Entries, dim: str, n_cells: int) -> np.ndarray:
     code = entries.codes[dim]
     order = np.lexsort((code, -entries.value, entries.cell))                 # by cell, then largest value, then first label
     cell = entries.cell[order]
-    first = np.r_[True, cell[1:] != cell[:-1]]
+    first = np.ones(cell.size, dtype=bool)                                    # a cell's first entry: its largest
+    first[1:] = cell[1:] != cell[:-1]                                          # (no entry at all: an empty mask)
     out = np.full(n_cells, -1, dtype=np.int64)
     out[cell[first]] = code[order][first]
     return out
