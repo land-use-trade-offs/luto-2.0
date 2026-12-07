@@ -18,7 +18,7 @@
 # LUTO2. If not, see <https://www.gnu.org/licenses/>.
 
 
-from pathlib import Path
+
 import os
 import gc
 import re
@@ -33,15 +33,17 @@ import cf_xarray as cfxr
 import rasterio.features
 import geopandas as gpd
 
+from pathlib import Path
 from shapely.geometry import shape
 from joblib import Parallel, delayed
 from collections import defaultdict
-
-from itertools import combinations
+from collections.abc import Iterable
+from itertools import chain, combinations
 
 from luto import settings
 from luto import tools
 from luto.data import Data
+from luto.tools import write_entries as entries
 
 from luto.tools.report.data_tools.parameters import GHG_NAMES
 from luto.tools.report.create_report_layers import save_report_layer
@@ -108,7 +110,6 @@ for setting colorbar limits in the report.
 '''
 
 MAX_CELL_MAGNITUDE = {
-    'area':                     {'ag': [], 'non_ag': [], 'am': []},
     'bio_quality':              {'ag': [], 'non_ag': [], 'am': [], 'all': []},
     'biodiversity_GBF2':        {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
     'biodiversity_GBF3':        {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
@@ -222,14 +223,17 @@ def concat_tmp2nc(tmp_dir: str, save_path: str):
     shutil.rmtree(tmp_dir)
 
 
-def save2nc(in_xr: xr.DataArray, save_path: str):
+def save2nc(in_xr: xr.DataArray, save_path: str, value_range: list = None):
     """
     CF-encode and write a complete (layer × cell) DataArray to save_path.
 
     If in_xr is dask-backed it is computed once before writing — no repeated
-    graph traversal. 
+    graph traversal. The `data` variable carries `value_range`, the report's colour
+    range: as given, or (None) the [0.5 %, 99.5 %] quantiles of the finite non-zero
+    values of every layer (get_mag).
     """
     in_xr = in_xr.compute()
+    in_xr = in_xr.assign_attrs(value_range=get_mag(in_xr) if value_range is None else value_range)
     n_cells  = in_xr.sizes['cell']
     mi_names = [c for c in in_xr.coords if c not in ('layer', 'cell') and 'layer' in in_xr[c].dims]
     
@@ -248,6 +252,32 @@ def save2nc(in_xr: xr.DataArray, save_path: str):
         enc        = {'data': {'dtype': 'float32', 'zlib': True, 'complevel': 1, 'chunksizes': chunksizes}}
         in_xr.rename('data').to_netcdf(save_path, encoding=enc)
 
+
+
+def save_layers(
+    layer_index: pd.MultiIndex,
+    layers: Iterable[np.ndarray],
+    n_cells: int,
+    save_path: str | Path,
+    codes: set = frozenset(),
+) -> None:
+    """Write map layers to a (layer, cell) NetCDF with save2nc: `layers` yields each layer of `layer_index`, in order,
+    as a (n_cells,) array, each placed as one row of the file's float32 array as it comes. `codes` names the layers that hold
+    category codes (a mosaic: the dominant land use / option of each cell); they are left out of the file's
+    value_range, which describes its values (get_mag over the other layers)."""
+    stack = np.empty((len(layer_index), n_cells), dtype=np.float32)
+    non_zero = []                                       # the finite non-zero values of the value layers
+    for position, (label, values) in enumerate(zip(layer_index, layers)):
+        stack[position] = values
+        if label not in codes:
+            non_zero.append(values[np.isfinite(values) & (values != 0)])
+    value_range = get_mag(xr.DataArray(np.concatenate(non_zero) if non_zero else np.zeros(0, np.float32)))
+    stack = xr.DataArray(
+        stack,
+        dims=['layer', 'cell'],
+        coords={'cell': np.arange(n_cells)},
+    ).assign_coords(xr.Coordinates.from_pandas_multiindex(layer_index, 'layer'))
+    save2nc(stack, save_path, value_range)
 
 
 def chunk_unify_size(da: xr.DataArray, target_mb: float = 10.0) -> xr.DataArray:
@@ -604,286 +634,219 @@ def write_output_single_year(data: Data, yr_cal, path_yr):
 
 # ── DVAR ─────────────────────────────────────────────────────────────────────
 
-def write_dvar_and_mosaic_map(data: Data, yr_cal, path):
-    """No annualisation needed: decision variables are a point-in-time snapshot (stock),
-    not a flow accumulated over the period since the previous simulated year."""
+def write_dvar_and_mosaic_map(data: Data, yr_cal: int, path: str | Path) -> str:
+    """The year's solution as map layers: the share of every land use and management option (xr_dvar_ag / _non_ag /
+    _am, with 'ALL' over lm and lu), the mosaic of each cell's dominant one (the files' lu = 'ALL' / am = 'ALL'
+    layers, by lm: every cell, its dryland cells, its irrigated cells), and the land-use map (xr_map_lumap,
+    xr_map_template). A file keeps the layers that hold a value. A share is a snapshot (stock): not
+    annualised. write_dvar_area reads the mosaics back: this writer runs first (write_data's step 1)."""
+    path = Path(path)
+    irrigated = data.lmmaps[yr_cal].astype(bool)
+    lms = ['ALL', *data.LANDMANS]
 
-    ag_map = chunk_unify_size(tools.ag_mrj_to_xr(data, data.ag_dvars[yr_cal]))
-    non_ag_map = chunk_unify_size(tools.non_ag_rk_to_xr(data, data.non_ag_dvars[yr_cal]))
-    am_map = chunk_unify_size(tools.am_mrj_to_xr(data, data.ag_man_dvars[yr_cal]))
-    
-    ag_mask = ag_map.sum(['lm','lu']) > 0.001
-    am_mask = am_map.sum(['am','lm', 'lu']) > 0.001
-    non_ag_mask = non_ag_map.sum('lu') > 0.001
+    def by_lm(row):
+        """A mosaic row for lm 'ALL' (every cell), 'dry' and 'irr' (the cell's water supply in data.lmmaps)."""
+        return {
+            'ALL': row,
+            'dry': np.where(~irrigated, row, np.nan),
+            'irr': np.where(irrigated, row, np.nan),
+        }
 
-    # ── Inject existing renewable capacity as lu='Existing Capacity' ──────────
-    # Same pattern as write_dvar_area: lm='dry' carries the real dvar fraction,
-    # lm='irr' is zeros, reindexed to all am types so the lu dimension stays
-    # Cartesian. add_all then handles lm='ALL' and lu='ALL' for free.
-    # am_mask is computed above from optimised dvars only — intentional, since
-    # the argmax mosaic reflects LP allocation, not existing installations.
-    if any(settings.RENEWABLES_OPTIONS.values()):
-        solar_exist_r = ag_quantity.get_existing_renewable_dvar_fraction(data, 'Utility Solar PV', yr_cal)
-        wind_exist_r  = ag_quantity.get_existing_renewable_dvar_fraction(data, 'Onshore Wind',     yr_cal)
-
-        exist_re_dry = xr.DataArray(
-            np.stack([solar_exist_r, wind_exist_r], axis=0),
-            dims=['am', 'cell'],
-            coords={'am': ['Utility Solar PV', 'Onshore Wind'], 'cell': range(data.NCELLS)},
-        ).expand_dims(lm=['dry'], lu=['Existing Capacity'])
-
-        exist_re_irr  = xr.zeros_like(exist_re_dry).assign_coords(lm=['irr'])
-        exist_re_full = (
-            xr.concat([exist_re_dry, exist_re_irr], dim='lm')
-            .reindex(am=am_map['am'].values, fill_value=0.0)
+    def save_dvar_layers(candidates, mosaic, shares, save_path):
+        """Save the layers of `candidates` that hold a value, in their order: a layer in `mosaic` ({layer: row}) is
+        that row (kept if a cell has a code), any other the shares at its labels ('ALL' = summed over the dim; kept if
+        it has an entry)."""
+        from_shares = candidates[[layer not in mosaic for layer in candidates]]
+        share_has_entry = dict(zip(from_shares, (at.size > 0 for at in entries.layer_entries(shares, from_shares))))
+        holds_value = [np.isfinite(mosaic[layer]).any() if layer in mosaic else share_has_entry[layer] for layer in candidates]
+        kept = candidates[np.array(holds_value, dtype=bool)]
+        share_layers = entries.layers(shares, kept[[layer not in mosaic for layer in kept]], data.NCELLS)
+        save_layers(
+            kept,
+            (mosaic[layer] if layer in mosaic else next(share_layers) for layer in kept),
+            data.NCELLS,
+            save_path,
+            codes=set(mosaic),
         )
-        am_map = xr.concat([am_map, exist_re_full], dim='lu')
 
-    ag_map = add_all(ag_map, ['lm'])
-    am_map = add_all(am_map, ['lm', 'lu'])
+    # ── Agricultural: the mosaic is each cell's dominant land use (the largest share summed over lm), as its
+    #    position in data.AGRICULTURAL_LANDUSES; NaN where the cell holds no ag share ──
+    ag = entries.ag_shares(data, yr_cal)
+    dominant_lu = entries.dominant(entries.sum_over(ag, 'lm'), 'lu', data.NCELLS)
+    ag_mosaic = np.where(dominant_lu >= 0, dominant_lu, np.nan).astype(np.float32)          # dominant: -1 = no share
+    mosaic = {(lm, 'ALL'): row for lm, row in by_lm(ag_mosaic).items()}
+    candidates = pd.MultiIndex.from_product(
+        [lms, ['ALL', *data.AGRICULTURAL_LANDUSES]],
+        names=['lm', 'lu'],
+    )
+    save_dvar_layers(candidates, mosaic, ag, path / f'xr_dvar_ag_{yr_cal}.nc')
 
-    lm_map = data.lmmaps[yr_cal].astype(bool) # has to be boolean for the '~' operator to work
-    lu_map = data.lumaps[yr_cal]
-    
-    ag_map_argmax_ALL = ag_map.sum('lm').argmax(dim='lu').expand_dims(lm=['ALL']).astype(np.float32)
-    ag_map_argmax_dry = ag_map_argmax_ALL.where(~lm_map).drop_vars('lm').assign_coords(lm=['dry']).astype(np.float32)
-    ag_map_argmax_irr = ag_map_argmax_ALL.where(lm_map).drop_vars('lm').assign_coords(lm=['irr']).astype(np.float32)
-    ag_map_argmax = xr.concat([ag_map_argmax_ALL, ag_map_argmax_dry, ag_map_argmax_irr], dim='lm').astype(np.float32)
-    ag_map_argmax = ag_map_argmax.expand_dims(lu=['ALL'])
-    ag_map_argmax = xr.where(ag_mask.values[None, None, :], ag_map_argmax, np.nan)
-    
-    code_of_am = np.array([data.AGMAN2IDX[am] + 1 for am in am_map['am'].values], dtype=np.float32)   # each option's fixed map code (COLOR_AM): its position in settings.AG_MANAGEMENTS + 1; 0 is 'No management'
-    am_argmax_ALL = am_map.sum(['lm','lu']).argmax(dim='am')                                          # the dominant option, as a position on am_map's am dim (the enabled options only)
-    am_argmax_ALL = am_argmax_ALL.copy(data=code_of_am[am_argmax_ALL.values]).expand_dims(lm=['ALL']).astype(np.float32)
-    am_argmax_dry = am_argmax_ALL.where(~lm_map).drop_vars('lm').assign_coords(lm=['dry']).astype(np.float32)
-    am_argmax_irr = am_argmax_ALL.where(lm_map).drop_vars('lm').assign_coords(lm=['irr']).astype(np.float32)
-    am_argmax_lm = xr.concat([am_argmax_ALL, am_argmax_dry, am_argmax_irr], dim='lm')
-    am_argmax_lu = xr.concat([
-        am_argmax_lm.where(lu_map == lu_code).expand_dims(lu=[lu_desc])
-        for lu_code, lu_desc in data.AGLU2DESC.items()
-        if lu_code != -1 # Exclude NoData (cells outside LUTO study area)
-    ], dim='lu')
-    am_argmax = xr.concat([am_argmax_lm.expand_dims(lu=['ALL']), am_argmax_lu], dim='lu')     # lu=ALL is the cell's dominant option itself: rebuilding it from the per-lu slices left 0 ('No management') where the cell's lumap is non-ag, or of the other lm
-    am_argmax = am_argmax.expand_dims(am=['ALL'])
-    am_argmax = xr.where(am_mask.values[None,None,None,:], am_argmax, np.nan)
-    
+    # ── Non-agricultural: the mosaic is each cell's dominant non-ag land use, as NON_AGRICULTURAL_LU_BASE_CODE + its
+    #    position in data.NON_AGRICULTURAL_LANDUSES; NaN where the cell holds none ──
+    non_ag = entries.non_ag_shares(data, yr_cal)
+    dominant_lu = entries.dominant(non_ag, 'lu', data.NCELLS)
+    mosaic = {
+        ('ALL',): np.where(dominant_lu >= 0, dominant_lu + settings.NON_AGRICULTURAL_LU_BASE_CODE, np.nan).astype(np.float32),
+    }
+    candidates = pd.MultiIndex.from_product(
+        [['ALL', *data.NON_AGRICULTURAL_LANDUSES]],
+        names=['lu'],
+    )
+    save_dvar_layers(candidates, mosaic, non_ag, path / f'xr_dvar_non_ag_{yr_cal}.nc')
 
-    non_ag_map_argmax = non_ag_map.argmax(dim='lu') + settings.NON_AGRICULTURAL_LU_BASE_CODE
-    non_ag_map_argmax = xr.where(non_ag_mask, non_ag_map_argmax, np.nan)
-    non_ag_map_argmax = non_ag_map_argmax.expand_dims(lu=['ALL']).astype(np.float32)
-    
-    ag_map_cat = xr.concat([ag_map_argmax, ag_map], dim='lu')
-    non_ag_map_cat = xr.concat([non_ag_map_argmax, non_ag_map], dim='lu')
-    am_map_cat = xr.concat([am_argmax, am_map], dim='am')
-    
-    ag_map_stack = ag_map_cat.stack(layer=['lm','lu'])
-    non_ag_map_stack = non_ag_map_cat.stack(layer=['lu'])
-    am_map_stack = am_map_cat.stack(layer=['am','lm','lu'])
-    
-    valid_layers_ag = (ag_map_stack.sum('cell') > 0.001).to_dataframe('valid').query('valid == True').index
-    valid_layers_non_ag = (non_ag_map_stack.sum('cell') > 0.001).to_dataframe('valid').query('valid == True').index
-    valid_layers_am = (am_map_stack.sum('cell') > 0.001).to_dataframe('valid').query('valid == True').index
+    # ── Agricultural management, existing renewable capacity included: the mosaic is each cell's dominant option
+    #    (the largest share summed over lm and lu, existing capacity included; equal shares: the first, as an
+    #    argmax) as its map code, its position in settings.AG_MANAGEMENTS + 1; NaN where the cell holds no solved
+    #    option (existing capacity alone is not one). By lm, and by the cell's land use (data.lumaps[yr_cal]). The options' lu
+    #    labels sorted, 'ALL' first, as the dense writer's concat ordered them; am 'ALL' has no 'Existing Capacity' ──
+    am = entries.am_shares(data, yr_cal)
+    solved = np.bincount(am.cell, minlength=data.NCELLS) > 0                # the cell holds a solved option
+    am = entries.concat(am, entries.existing_capacity(data, yr_cal))
+    by_option = entries.sum_over(am, 'lm', 'lu')
+    code_of_option = np.array([data.AGMAN2IDX[option] + 1 for option in by_option.labels['am']], dtype=np.float32)
+    am_mosaic = np.where(solved, code_of_option[entries.dominant(by_option, 'am', data.NCELLS)], np.nan).astype(np.float32)
+    mosaic = {}
+    for lm, row in by_lm(am_mosaic).items():
+        mosaic[('ALL', lm, 'ALL')] = row
+        for code, lu in data.AGLU2DESC.items():
+            if code != -1:
+                mosaic[('ALL', lm, lu)] = np.where(data.lumaps[yr_cal] == code, row, np.nan)
+    am_lus = sorted(am.labels['lu'])
+    candidates = pd.MultiIndex.from_tuples(
+        [('ALL', lm, lu) for lm in lms for lu in ['ALL', *am_lus] if lu != entries.EXISTING_CAPACITY]
+        + [(option, lm, lu) for option in am.labels['am'] for lm in lms for lu in ['ALL', *am_lus]],
+        names=['am', 'lm', 'lu'],
+    )
+    save_dvar_layers(candidates, mosaic, am, path / f'xr_dvar_am_{yr_cal}.nc')
 
-    save2nc(ag_map_stack.sel(layer=valid_layers_ag), Path(path) / f'xr_dvar_ag_{yr_cal}.nc')
-
-    save2nc(non_ag_map_stack.sel(layer=valid_layers_non_ag), Path(path) / f'xr_dvar_non_ag_{yr_cal}.nc')
-    save2nc(am_map_stack.sel(layer=valid_layers_am), Path(path) / f'xr_dvar_am_{yr_cal}.nc')
-
-    lumap_xr_ALL= xr.DataArray(data.lumaps[yr_cal].astype(np.float32), dims=['cell'], coords={'cell': range(data.NCELLS)})
-    lumap_xr_dry = xr.DataArray(np.where(~lm_map, lumap_xr_ALL, np.nan).astype(np.float32), dims=['cell'], coords={'cell': range(data.NCELLS)})
-    lumap_xr_irr = xr.DataArray(np.where(lm_map, lumap_xr_ALL, np.nan).astype(np.float32), dims=['cell'], coords={'cell': range(data.NCELLS)})
-    
-    lumap_xr = xr.concat([
-        lumap_xr_ALL.expand_dims(lm=['ALL']),
-        lumap_xr_dry.expand_dims(lm=['dry']),
-        lumap_xr_irr.expand_dims(lm=['irr'])
-    ], dim='lm').astype(np.float32)
-        
-    save2nc(lumap_xr.stack(layer=['lm']), Path(path) / f'xr_map_lumap_{yr_cal}.nc')
-        
-    
-    
-    xr.Dataset({
-        'layer':tools.arr_to_xr(data, lumap_xr_ALL.astype(np.float32))
-    }).to_netcdf(Path(path) / f'xr_map_template_{yr_cal}.nc')
+    # ── The land-use map: every cell's land-use code, by lm ──
+    lumap_by_lm = by_lm(data.lumaps[yr_cal].astype(np.float32))
+    lumap_xr = xr.DataArray(
+        np.stack(list(lumap_by_lm.values())).astype(np.float32),
+        dims=['lm', 'cell'],
+        coords={
+            'lm': list(lumap_by_lm),
+            'cell': range(data.NCELLS),
+        },
+    )
+    save2nc(lumap_xr.stack(layer=['lm']), path / f'xr_map_lumap_{yr_cal}.nc')
+    xr.Dataset({'layer': tools.arr_to_xr(data, lumap_by_lm['ALL'])}).to_netcdf(path / f'xr_map_template_{yr_cal}.nc')
 
     return f"Mosaic maps written for year {yr_cal}"
 
-def write_dvar_area(data: Data, yr_cal, path):
-    """No annualisation needed: land-use area is a point-in-time snapshot (stock),
-    not a flow accumulated over the period since the previous simulated year."""
 
-    ag_dvar_mrj = chunk_unify_size(tools.ag_mrj_to_xr(data, data.ag_dvars[yr_cal])
-        ).assign_coords({'region_state': ('cell', data.REGION_STATE_NAME), 'region_NRM': ('cell', data.REGION_NRM_NAME)})
-    non_ag_rj = chunk_unify_size(tools.non_ag_rk_to_xr(data, data.non_ag_dvars[yr_cal])
-        ).assign_coords({'region_state': ('cell', data.REGION_STATE_NAME), 'region_NRM': ('cell', data.REGION_NRM_NAME)})
-    am_dvar_mrj = chunk_unify_size(tools.am_mrj_to_xr(data, data.ag_man_dvars[yr_cal])
-        ).assign_coords({'region_state': ('cell', data.REGION_STATE_NAME), 'region_NRM': ('cell', data.REGION_NRM_NAME)})
+def write_dvar_area(data: Data, yr_cal: int, path: str | Path) -> str:
+    """The area (ha) of every land use and management option: the region tables (area_*.csv: both region levels and
+    AUSTRALIA, rows with |area| > 1 ha), the map layers (xr_area_*.nc: the layers with an AUSTRALIA row, sorted, and
+    the mosaic of each cell's dominant land use / option where the cell has area, read from the files
+    write_dvar_and_mosaic_map wrote), and each cell's area (xr_area_real_area_ha). Existing renewable capacity counts
+    as lu 'Existing Capacity', lm 'dry'. Area is a snapshot (stock): not annualised."""
+    path = Path(path)
+    real_area = data.REAL_AREA.values.astype(np.float32)
+    lms = ['ALL', *data.LANDMANS]
 
+    def mosaic_of(file_name, **labels):
+        """The mosaic layer at `labels` of a file write_dvar_and_mosaic_map wrote."""
+        with xr.open_dataset(path / file_name) as dvar_file:
+            return cfxr.decode_compress_to_multi_index(dvar_file, 'layer')['data'].sel(**labels).values
 
-    real_area_r = xr.DataArray(data.REAL_AREA.values.astype(np.float32), dims=['cell'], coords={'cell': range(data.NCELLS)})
+    ag = entries.ag_shares(data, yr_cal)
+    area_ag = ag._replace(value=ag.value * real_area[ag.cell])
+    non_ag = entries.non_ag_shares(data, yr_cal)
+    area_non_ag = non_ag._replace(value=non_ag.value * real_area[non_ag.cell])
+    am = entries.concat(entries.am_shares(data, yr_cal), entries.existing_capacity(data, yr_cal))
+    area_am = am._replace(value=am.value * real_area[am.cell])
 
-    area_ag = (ag_dvar_mrj * real_area_r)
-    area_non_ag = (non_ag_rj * real_area_r)
-    area_am = (am_dvar_mrj * real_area_r)
-
-    # ── Existing renewable capacity: inject as lu='Existing Capacity' before add_all ──
-    # Design: all existing capacity is attributed to lm='dry' (irr layer is zero) so that
-    # downstream groupby sums (over lm) do not double-count existing area.
-    # Reindex to all am types so the lu dimension is Cartesian with the rest of area_am.
-    # Non-renewable am types get fill_value=0, preserving the Cartesian hierarchy without
-    # inflating their totals. add_all then handles lm='ALL' and lu='ALL' for free.
-    if any(settings.RENEWABLES_OPTIONS.values()):
-        solar_exist_r = ag_quantity.get_existing_renewable_dvar_fraction(data, 'Utility Solar PV', yr_cal)
-        wind_exist_r  = ag_quantity.get_existing_renewable_dvar_fraction(data, 'Onshore Wind',     yr_cal)
-
-        exist_re_dry = xr.DataArray(
-            np.stack([solar_exist_r * data.REAL_AREA.values, wind_exist_r * data.REAL_AREA.values], axis=0),
-            dims=['am', 'cell'],
-            coords={
-                'am': ['Utility Solar PV', 'Onshore Wind'],
-                'cell': range(data.NCELLS),
-                'region_state': ('cell', data.REGION_STATE_NAME),
-                'region_NRM': ('cell', data.REGION_NRM_NAME),
-            },
-        ).expand_dims(lm=['dry'], lu=['Existing Capacity']
-        ).pipe(chunk_unify_size)
-
-        exist_re_irr = xr.zeros_like(exist_re_dry).assign_coords(lm=['irr'])  # zero — avoids double-counting
-
-        exist_re_full = (
-            xr.concat([exist_re_dry, exist_re_irr], dim='lm')
-            .reindex(am=area_am['am'].values, fill_value=0.0)  # broadcast to all am types
-        )
-
-        area_am = xr.concat([area_am, exist_re_full], dim='lu')
-
-    area_ag = add_all(area_ag, ['lm'])
-    area_am = add_all(area_am, ['lm', 'lu'])
-
-    REGION_LEVELS = ['region_state', 'region_NRM']
-    ag_area_df, ag_area_df_AUS = to_region_and_aus_df(area_ag, ['lm', 'lu'], yr_cal, region_levels=REGION_LEVELS)
-    non_ag_area_df, non_ag_area_df_AUS = to_region_and_aus_df(area_non_ag, ['lu'], yr_cal, region_levels=REGION_LEVELS)
-    am_area_df, am_area_df_AUS = to_region_and_aus_df(area_am, ['am', 'lm', 'lu'], yr_cal, region_levels=REGION_LEVELS)
-
-    (ag_area_df
-        .rename(columns={'lu': 'Land-use', 'lm': 'Water_supply', 'Value': 'Area (ha)'})
-        .infer_objects(copy=False)
-        .replace({'dry': 'Dryland', 'irr': 'Irrigated'})
-        .to_csv(Path(path) / f'area_agricultural_landuse_{yr_cal}.csv', index=False))
-    (non_ag_area_df
-        .rename(columns={'lu': 'Land-use', 'Value': 'Area (ha)'})
-        .to_csv(Path(path) / f'area_non_agricultural_landuse_{yr_cal}.csv', index=False))
-    (am_area_df
-        .rename(columns={'lu': 'Land-use', 'lm': 'Water_supply', 'am': 'Type', 'Value': 'Area (ha)'})
-        .infer_objects(copy=False)
-        .replace({'dry': 'Dryland', 'irr': 'Irrigated'})
-        .to_csv(Path(path) / f'area_agricultural_management_{yr_cal}.csv', index=False))
-
-
-    # ==================== Agricultural Area ====================
-    # Get valid data layers
-    valid_ag_layers = pd.MultiIndex.from_frame(ag_area_df_AUS[['lm', 'lu']]).sort_values()
-    area_ag_valid_layers = area_ag.stack(layer=['lm', 'lu']).sel(layer=valid_ag_layers)
-
-    # Get mosaic and filter
-    ag_mosaic = cfxr.decode_compress_to_multi_index(
-            xr.load_dataset(Path(path) / f'xr_dvar_ag_{yr_cal}.nc'), 'layer'
-        )['data'].sel(lu='ALL', lm='ALL')
-    ag_mosaic_area = ag_mosaic.where(
-            area_ag.sum(dim='lu').transpose('cell', ...)
-        ).expand_dims(lu=['ALL'])
-
-    # Stack mosaic and filter by valid lm (NOT lu since mosaic has lu='ALL' only)
-    ag_mosaic_area_stack = ag_mosaic_area.stack(layer=['lm', 'lu'])
-    ag_mosaic_area_stack = ag_mosaic_area_stack.sel(
-        layer=ag_mosaic_area_stack['layer']['lm'].isin(valid_ag_layers.get_level_values('lm'))
+    # ── Tables ──
+    ag_table = entries.region_table(area_ag, data, yr_cal, all_dims=['lm'])
+    non_ag_table = entries.region_table(area_non_ag, data, yr_cal, all_dims=[])
+    am_table = entries.region_table(area_am, data, yr_cal, all_dims=['lm', 'lu'])
+    save_csv(
+        ag_table,
+        {'lu': 'Land-use', 'lm': 'Water_supply', 'Value': 'Area (ha)'},
+        path / f'area_agricultural_landuse_{yr_cal}.csv',
+    )
+    save_csv(
+        non_ag_table,
+        {'lu': 'Land-use', 'Value': 'Area (ha)'},
+        path / f'area_non_agricultural_landuse_{yr_cal}.csv',
+    )
+    save_csv(
+        am_table,
+        {'lu': 'Land-use', 'lm': 'Water_supply', 'am': 'Type', 'Value': 'Area (ha)'},
+        path / f'area_agricultural_management_{yr_cal}.csv',
     )
 
-    # Combine valid layers from data and mosaic
-    area_ag_cat = xr.concat([ag_mosaic_area_stack, area_ag_valid_layers], dim='layer').drop_vars(['region_state', 'region_NRM'], errors='ignore')
+    # ── Agricultural layers: the mosaic (lu 'ALL') of the lm with a layer, where the cell has area at that lm; then
+    #    the layers with an AUSTRALIA row ──
+    ag_mosaic = mosaic_of(f'xr_dvar_ag_{yr_cal}.nc', lm='ALL', lu='ALL')
+    valid = entries.australia_layers(ag_table, ['lm', 'lu'])
+    mosaic_index = pd.MultiIndex.from_tuples(
+        [(lm, 'ALL') for lm in lms if lm in valid.get_level_values('lm')],
+        names=['lm', 'lu'],
+    )
+    mosaic_layers = (np.where(area != 0, ag_mosaic, np.nan) for area in entries.layers(area_ag, mosaic_index, data.NCELLS))
+    save_layers(
+        mosaic_index.append(valid),
+        chain(mosaic_layers, entries.layers(area_ag, valid, data.NCELLS)),
+        data.NCELLS,
+        path / f'xr_area_agricultural_landuse_{yr_cal}.nc',
+        codes=set(mosaic_index),
+    )
 
-
-    # ==================== Non-Agricultural Area ====================
-    # Get valid data layers (NonAg: lu dimension only)
-    valid_non_ag_layers = pd.MultiIndex.from_frame(non_ag_area_df_AUS[['lu']]).sort_values()
-
-    if non_ag_area_df_AUS['Value'].abs().sum() < 1e-3:
-        area_non_ag_cat = xr.DataArray(
-            np.zeros((1, data.NCELLS), dtype=np.float32),
-            dims=['lu', 'cell'],
-            coords={'lu': ['ALL'], 'cell': range(data.NCELLS)}
-        ).stack(layer=['lu'])
-
-    else:
-        # Stack and select valid data layers
-        area_non_ag_valid_layers = area_non_ag.stack(layer=['lu']).sel(layer=valid_non_ag_layers)
-
-        # Get valid mosaic layers
-        non_ag_mosaic = cfxr.decode_compress_to_multi_index(
-            xr.load_dataset(Path(path) / f'xr_dvar_non_ag_{yr_cal}.nc'), 'layer'
-        )['data']
-
-        non_ag_mosaic = non_ag_mosaic.sel(lu='ALL').expand_dims('lu').stack(layer=['lu'])
-
-        # Combine valid layers from dvar and mosaic
-        area_non_ag_cat = xr.concat([non_ag_mosaic, area_non_ag_valid_layers], dim='layer').drop_vars(['region_state', 'region_NRM'], errors='ignore')
-
-
-    # ==================== Agricultural Management Area ====================
-    valid_am_layers = pd.MultiIndex.from_frame(am_area_df_AUS[['am', 'lm', 'lu']]).sort_values()
-
-    if yr_cal == data.YR_CAL_BASE:
-        # Base year: no dvar file exists, so build from existing capacity layers only (no mosaic)
-        area_am_cat = area_am.stack(layer=['am', 'lm', 'lu']).sel(layer=valid_am_layers).drop_vars(['region_state', 'region_NRM'], errors='ignore')
-
-    else:
-        # Stack and select valid data layers (includes 'Existing Capacity' lu naturally)
-        area_am_valid_layers = area_am.stack(layer=['am', 'lm', 'lu']).sel(layer=valid_am_layers)
-
-        # Get mosaic and filter.
-        am_mosaic = cfxr.decode_compress_to_multi_index(
-            xr.load_dataset(Path(path) / f'xr_dvar_am_{yr_cal}.nc'), 'layer'
-        )['data'].sel(am='ALL', lm='ALL', lu='ALL')
-
-        # Filter mosaic where data exists, then expand am dimension
-        am_mosaic_area = am_mosaic.where(
-            area_am.sum('am').transpose('cell', ...)
-        ).expand_dims('am')
-
-        # Stack mosaic and filter by lm and lu (NOT am since mosaic has am='ALL' only).
-        # Exclude 'Existing Capacity' from lu filter — float layer, not a categorical mosaic entry.
-        valid_am_lu_mosaic = valid_am_layers.get_level_values('lu').difference(['Existing Capacity'])
-        am_mosaic_area_stack = am_mosaic_area.stack(layer=['am', 'lm', 'lu'])
-        am_mosaic_area_stack = am_mosaic_area_stack.sel(
-            layer=(
-                am_mosaic_area_stack['layer']['lm'].isin(valid_am_layers.get_level_values('lm')) &
-                am_mosaic_area_stack['layer']['lu'].isin(valid_am_lu_mosaic)
-            )
+    # ── Non-agricultural layers: the mosaic, then the layers with an AUSTRALIA row; one zero layer when no area ──
+    australia = non_ag_table.query('region == "AUSTRALIA"')
+    mosaic_index = pd.MultiIndex.from_tuples([('ALL',)], names=['lu'])
+    if australia.empty:
+        save_layers(
+            mosaic_index,
+            [np.zeros(data.NCELLS, np.float32)],
+            data.NCELLS,
+            path / f'xr_area_non_agricultural_landuse_{yr_cal}.nc',
         )
-        area_am_cat = xr.concat([area_am_valid_layers, am_mosaic_area_stack], dim='layer').drop_vars(['region_state', 'region_NRM'], errors='ignore')
+    else:
+        valid = entries.australia_layers(non_ag_table, ['lu'])
+        save_layers(
+            mosaic_index.append(valid),
+            chain([mosaic_of(f'xr_dvar_non_ag_{yr_cal}.nc', lu='ALL')], entries.layers(area_non_ag, valid, data.NCELLS)),
+            data.NCELLS,
+            path / f'xr_area_non_agricultural_landuse_{yr_cal}.nc',
+            codes=set(mosaic_index),
+        )
 
+    # ── Ag-management layers: those with an AUSTRALIA row; then (not the base year: no dvar file) the mosaic
+    #    (am 'ALL') of the lm and lu with a layer (not 'Existing Capacity'), where the cell has area at that (lm, lu) ──
+    valid = entries.australia_layers(am_table, ['am', 'lm', 'lu'])
+    mosaic_index, mosaic_layers = pd.MultiIndex.from_tuples([], names=['am', 'lm', 'lu']), []
+    if yr_cal != data.YR_CAL_BASE:
+        am_mosaic = mosaic_of(f'xr_dvar_am_{yr_cal}.nc', am='ALL', lm='ALL', lu='ALL')
+        mosaic_index = pd.MultiIndex.from_tuples(
+            [('ALL', lm, lu)
+             for lm in lms if lm in valid.get_level_values('lm')
+             for lu in ['ALL', *data.AGRICULTURAL_LANDUSES] if lu in valid.get_level_values('lu')],
+            names=['am', 'lm', 'lu'],
+        )
+        mosaic_layers = (np.where(area != 0, am_mosaic, np.nan) for area in entries.layers(area_am, mosaic_index, data.NCELLS))
+    save_layers(
+        valid.append(mosaic_index),
+        chain(entries.layers(area_am, valid, data.NCELLS), mosaic_layers),
+        data.NCELLS,
+        path / f'xr_area_agricultural_management_{yr_cal}.nc',
+        codes=set(mosaic_index),
+    )
 
-    # Save to netcdf with valid layers
-    save2nc(area_ag_cat, Path(path) / f'xr_area_agricultural_landuse_{yr_cal}.nc')
-    save2nc(area_non_ag_cat, Path(path) / f'xr_area_non_agricultural_landuse_{yr_cal}.nc')
-    save2nc(area_am_cat, Path(path) / f'xr_area_agricultural_management_{yr_cal}.nc')
-    
-    # Save REAL_AREA for calculating val/ha in report layers
-    save2nc(real_area_r.expand_dims({'lu': ['ALL']}).stack(layer=['lu']), Path(path) / f'xr_area_real_area_ha_{yr_cal}.nc')
-    
-    
-    # Records cell magnitudes
-    area_magnitudes = {
-        'area': {
-            'ag':     get_mag(area_ag_cat),
-            'non_ag': get_mag(area_non_ag_cat),
-            'am':     get_mag(area_am_cat),
-        }
-    }
-    
-    return (f"Decision variable areas written for year {yr_cal}", area_magnitudes)
+    # ── Each cell's area, for the report's per-hectare values ──
+    real_area_xr = xr.DataArray(
+        real_area[:, None],
+        dims=['cell', 'lu'],
+        coords={
+            'cell': range(data.NCELLS),
+            'lu': ['ALL'],
+        },
+    )
+    save2nc(real_area_xr.stack(layer=['lu']), path / f'xr_area_real_area_ha_{yr_cal}.nc')
 
+    return f"Decision variable areas written for year {yr_cal}"
 
 
 

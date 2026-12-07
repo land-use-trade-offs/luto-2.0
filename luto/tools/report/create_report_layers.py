@@ -274,9 +274,14 @@ def get_map2json(
     legend_key_int: str | None = None,
     per_ha: bool = True,
     collapse_years: bool = False,
+    min_layer_total: float | None = None,
 ) -> None:
     """Pack all layers in *files_df* as 1D cell vectors (map2cells), painted by the browser through the
     report's cell-number raster (write_cell_index).
+
+    min_layer_total: a display cut. A value layer whose |Σ over cells| is at or below it is not shown (the area maps:
+    1 ha, the cut the area writers applied before 2026-12-07; the files hold every layer). Integer (mosaic) layers
+    are always shown.
 
     For each unique (combo × year) one JS file is written per combo (all years)
     plus a companion ``<prefix>__index.js`` with the dimension tree and per-combo
@@ -348,6 +353,8 @@ def get_map2json(
             layer_arr = xr_arr.sel(**sel)
             layer_arr = layer_arr.sum([dim for dim in layer_arr.dims if dim != 'cell'])
             vals = np.asarray(layer_arr.values).reshape(-1).copy()
+            if min_layer_total is not None and not isInt and abs(np.nansum(vals)) <= min_layer_total:
+                continue
             arr_sel = xr.DataArray(vals, dims=('cell',), coords=is_selected_coords)
             tasks.append(delayed(map2cells)(
                 arr_sel, isInt, hierarchy_tp, layer_magnitude, legend_key, real_area_1d, per_ha,
@@ -747,6 +754,16 @@ def save_input_layers(raw_dir: str, save_dir: str):
     print('Input layers saved.', flush=True)
 
 
+def value_range(files_df: pd.DataFrame) -> tuple:
+    """The colour range shared by a set of map files: the min and max of their `value_range` attributes (each file's
+    [0.5 %, 99.5 %] quantiles of its non-zero values, written by write_output.save2nc), over every file and year."""
+    ranges = []
+    for path in files_df['path']:
+        with xr.open_dataset(path) as map_file:
+            ranges.append(map_file['data'].attrs['value_range'])
+    return (min(low for low, _ in ranges), max(high for _, high in ranges))
+
+
 def save_report_layer(raw_data_dir: str):
 
     SAVE_DIR = f'{raw_data_dir}/DATA_REPORT/data'
@@ -840,27 +857,22 @@ def save_report_layer(raw_data_dir: str):
 
     files_area = files.query('base_name.str.contains("area")')
     
-    area_magnitudes = (
-        *cell_magnitudes['area']['ag'], 
-        *cell_magnitudes['area']['non_ag'], 
-        *cell_magnitudes['area']['am']
-    )
-    
-    area_min_max = (min(area_magnitudes), max(area_magnitudes))
-    
+    area_min_max = value_range(files_area.query('base_name.isin(["xr_area_agricultural_landuse", '
+                                                '"xr_area_non_agricultural_landuse", "xr_area_agricultural_management"])'))
+
 
     area_ag = files_area.query('base_name == "xr_area_agricultural_landuse"')
-    get_map2json(area_ag, {'lu':'ALL'}, area_min_max, f'{SAVE_DIR}/map_layers/map_area_Ag.js', legend_key_int='ag')
+    get_map2json(area_ag, {'lu':'ALL'}, area_min_max, f'{SAVE_DIR}/map_layers/map_area_Ag.js', legend_key_int='ag', min_layer_total=1)
     print('│   ├── Area Ag layer saved.')
     
     # files_df,legend_int,legend_int_level,legend_float,float_magnitude,save_path = area_ag, legend_ag, {'lu':'ALL'}, legend_float, area_min_max, f'{SAVE_DIR}/map_layers/map_area_Ag.js'
     
     area_nonag = files_area.query('base_name == "xr_area_non_agricultural_landuse"')
-    get_map2json(area_nonag, {'lu':'ALL'}, area_min_max, f'{SAVE_DIR}/map_layers/map_area_NonAg.js', legend_key_int='non_ag')
+    get_map2json(area_nonag, {'lu':'ALL'}, area_min_max, f'{SAVE_DIR}/map_layers/map_area_NonAg.js', legend_key_int='non_ag', min_layer_total=1)
     print('│   ├── Area Non-Ag layer saved.')
 
     area_am = files_area.query('base_name == "xr_area_agricultural_management"')
-    get_map2json(area_am, {'am':'ALL'}, area_min_max, f'{SAVE_DIR}/map_layers/map_area_Am.js', legend_key_int='am')
+    get_map2json(area_am, {'am':'ALL'}, area_min_max, f'{SAVE_DIR}/map_layers/map_area_Am.js', legend_key_int='am', min_layer_total=1)
     print('│   ├── Area Am layer saved.')
 
 

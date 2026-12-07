@@ -424,22 +424,26 @@ def save_report_data(raw_data_dir:str):
 
 
 def process_area_data(files, SAVE_DIR):
-    """Process and save area change data (Section 1)."""
+    """Process and save area change data (Section 1). A row of 1 ha or less is not shown: a display cut (the area
+    writers applied it before 2026-12-07; the CSVs hold every non-zero row)."""
     area_dvar_paths = files.query('category == "area"').reset_index(drop=True)
 
     ag_dvar_dfs = area_dvar_paths.query('base_name == "area_agricultural_landuse"').reset_index(drop=True)
     ag_dvar_area = pd.concat([pd.read_csv(path) for path in ag_dvar_dfs['path']], ignore_index=True)
+    ag_dvar_area = ag_dvar_area[ag_dvar_area['Area (ha)'].abs() > 1]
     ag_dvar_area['Source'] = 'Agricultural Land-use'
     ag_dvar_area['Area (ha)'] = ag_dvar_area['Area (ha)'].round(2)
 
     non_ag_dvar_dfs = area_dvar_paths.query('base_name == "area_non_agricultural_landuse"').reset_index(drop=True)
     non_ag_dvar_area = _read_concat(non_ag_dvar_dfs['path'])
+    non_ag_dvar_area = non_ag_dvar_area[non_ag_dvar_area['Area (ha)'].abs() > 1]
     non_ag_dvar_area['Land-use'] = non_ag_dvar_area['Land-use'].replace(RENAME_NON_AG).infer_objects(copy=False)
     non_ag_dvar_area['Source'] = 'Non-Agricultural Land-use'
     non_ag_dvar_area['Area (ha)'] = non_ag_dvar_area['Area (ha)'].round(2)
 
     am_dvar_dfs = area_dvar_paths.query('base_name == "area_agricultural_management"').reset_index(drop=True)
     am_dvar_area = _read_concat(am_dvar_dfs['path'])
+    am_dvar_area = am_dvar_area[am_dvar_area['Area (ha)'].abs() > 1]
     am_dvar_area = am_dvar_area.replace(RENAME_AM_NON_AG).infer_objects(copy=False)
     am_dvar_area['Source'] = 'Agricultural Management'
     am_dvar_area['Area (ha)'] = am_dvar_area['Area (ha)'].round(2)
