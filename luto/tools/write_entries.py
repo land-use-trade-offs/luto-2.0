@@ -30,7 +30,8 @@ its value. The path of a writer's data:
 2. Sparse, while computing. A writer scales the entries to what it writes (a share x a coefficient read at the
    entries' cells, e.g. x real_area[cell] for area), then asks for
    - a table: `region_table`, Σ value per (region, dims), with 'ALL' rows, both region levels and AUSTRALIA;
-   - per-cell results: `sum_over`, `cell_total`, `dominant` (the mosaics).
+   - per-cell results: `sum_over`, `cell_total`, `dominant` (the mosaics);
+   - production: `by_product` (a share once per product its land use makes).
    The zeros are never touched.
 3. Sparse -> dense, one layer at a time, when a map is written. `layers` builds each map layer over every cell
    ('ALL' = every label of that dim); the output NetCDFs are dense (cell, layer). The whole output array the dense
@@ -225,6 +226,36 @@ def sum_over(entries: Entries, *dims: str) -> Entries:
     )
 
 
+def by_product(shares: Entries, data: Data) -> tuple[Entries, np.ndarray]:
+    """The shares once per product their land use makes, beside each entry's product code; the caller multiplies by
+    the quantity of that product at the entry's (lm, cell). Dim 'lu' (the last) becomes 'Commodity': the product's
+    commodity.
+
+    What it relies on (checked on the RES1 data, 2026-12-07): data.LU2PR (product, lu) and data.PR2CM (Commodity,
+    product) hold 0 / 1, and every product belongs to exactly one commodity. A land use that makes no product
+    (unallocated land) drops out."""
+    lu_of_pair, product_of_pair = np.nonzero(data.LU2PR.T)                    # every (lu, product) pair, by lu
+    first_pair = np.searchsorted(lu_of_pair, np.arange(len(data.AGRICULTURAL_LANDUSES) + 1))
+    n_products = np.diff(first_pair)[shares.codes['lu']]                      # products of each entry's land use
+    entry = np.repeat(np.arange(shares.cell.size), n_products)
+    nth = np.arange(entry.size) - np.repeat(np.cumsum(n_products) - n_products, n_products)
+    product = product_of_pair[first_pair[shares.codes['lu'][entry]] + nth]
+    other_dims = [dim for dim in shares.labels if dim != 'lu']
+    production = Entries(
+        labels={
+            **{dim: shares.labels[dim] for dim in other_dims},
+            'Commodity': data.COMMODITIES,
+        },
+        codes={
+            **{dim: shares.codes[dim][entry] for dim in other_dims},
+            'Commodity': data.PR2CM.argmax(axis=0)[product],                   # the one commodity of each product
+        },
+        cell=shares.cell[entry],
+        value=shares.value[entry],
+    )
+    return production, product
+
+
 def cell_total(entries: Entries, n_cells: int) -> np.ndarray:
     """Σ value per cell (float64), every cell."""
     return np.bincount(entries.cell, weights=entries.value, minlength=n_cells)
@@ -247,12 +278,15 @@ def dominant(entries: Entries, dim: str, n_cells: int) -> np.ndarray:
 def region_table(entries: Entries, data: Data, yr_cal: int, all_dims: list) -> pd.DataFrame:
     """The rows of a region CSV: Σ value per (region, dims) for both region levels, with an 'ALL' row over each dim
     of `all_dims` (and every combination of them), the AUSTRALIA rows first in each level; a row is kept when
-    Value != 0. AUSTRALIA sums the region rows. Columns: the dims, Year, region, Value, region_level."""
+    Value != 0. AUSTRALIA sums the region rows. Columns: the dims, Year, region, Value, region_level.
+
+    No groupby: every cell gets its region's id (pd.factorize of the cells' region names, sorted), each entry reads
+    the id at its cell, and one bincount sums every (region, dims) at once."""
     dims = list(entries.labels)
     sizes = [len(entries.labels[dim]) for dim in dims]
     frames = []
     for level, attribute in REGION_LEVELS.items():
-        region_names, region_of_cell = np.unique(np.asarray(getattr(data, attribute), dtype=str), return_inverse=True)
+        region_of_cell, region_names = pd.factorize(np.asarray(getattr(data, attribute)), sort=True)   # each cell's region id
         key = np.ravel_multi_index([region_of_cell[entries.cell]] + [entries.codes[dim] for dim in dims], [len(region_names)] + sizes)
         total = np.bincount(key, weights=entries.value, minlength=len(region_names) * int(np.prod(sizes)))
         total = total.reshape([len(region_names)] + sizes)

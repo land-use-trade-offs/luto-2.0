@@ -121,7 +121,6 @@ MAX_CELL_MAGNITUDE = {
     'Economics_non_ag':         {'non_ag_revenue': [], 'non_ag_cost': [], 'nonag2nonag_cost': [], 'ag2nonag_cost': [], 'non_ag_profit': []},
     'Economics_sum':            {'sum_profit': []},
     'ghg_emission':             {'ag': [], 'non_ag': [], 'ag_man': [], 'transition': [], 'sum': []},
-    'production':               defaultdict(list),  # commodity names are dynamic
     'water_yield':              {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
     'renewable_energy':         [],
     'renewable_existing_dvar':  [],
@@ -223,35 +222,35 @@ def concat_tmp2nc(tmp_dir: str, save_path: str):
     shutil.rmtree(tmp_dir)
 
 
-def save2nc(in_xr: xr.DataArray, save_path: str, value_range: list = None):
+def save2nc(in_xr: xr.DataArray, save_path: str, value_range: np.ndarray | None = None):
     """
     CF-encode and write a complete (layer × cell) DataArray to save_path.
 
     If in_xr is dask-backed it is computed once before writing — no repeated
-    graph traversal. The `data` variable carries `value_range`, the report's colour
-    range: as given, or (None) the [0.5 %, 99.5 %] quantiles of the finite non-zero
-    values of every layer (get_mag).
+    graph traversal.
+
+    value_range: (n_layers, 2), each layer's colour range [low, high] (save_layers computes it), stored as the
+    variable value_range(layer, bound) beside `data`; the report groups the layers' ranges as it needs. None: no
+    range (a file whose range the report takes elsewhere).
     """
     in_xr = in_xr.compute()
-    in_xr = in_xr.assign_attrs(value_range=get_mag(in_xr) if value_range is None else value_range)
     n_cells  = in_xr.sizes['cell']
     mi_names = [c for c in in_xr.coords if c not in ('layer', 'cell') and 'layer' in in_xr[c].dims]
-    
+
     if mi_names:
         layer_midx  = pd.MultiIndex.from_arrays(
             [in_xr[n].values for n in mi_names], names=mi_names
         )
         midx_coords = xr.Coordinates.from_pandas_multiindex(layer_midx, 'layer')
         in_xr = in_xr.drop_vars(mi_names + ['layer'], errors='ignore').assign_coords(midx_coords)
-        ds         = cfxr.encode_multi_index_as_compress(in_xr.to_dataset(name='data'), 'layer')
-        chunksizes = [n_cells if d == 'cell' else 1 for d in ds['data'].dims]
-        enc        = {'data': {'dtype': 'float32', 'zlib': True, 'complevel': 1, 'chunksizes': chunksizes}}
-        ds.to_netcdf(save_path, encoding=enc)
-    else:
-        chunksizes = [n_cells if d == 'cell' else 1 for d in in_xr.dims]
-        enc        = {'data': {'dtype': 'float32', 'zlib': True, 'complevel': 1, 'chunksizes': chunksizes}}
-        in_xr.rename('data').to_netcdf(save_path, encoding=enc)
-
+    ds = in_xr.to_dataset(name='data')
+    if value_range is not None:
+        ds['value_range'] = xr.DataArray(value_range, dims=['layer', 'bound'], coords={'bound': ['low', 'high']})
+    if mi_names:
+        ds = cfxr.encode_multi_index_as_compress(ds, 'layer')
+    chunksizes = [n_cells if d == 'cell' else 1 for d in ds['data'].dims]
+    enc        = {'data': {'dtype': 'float32', 'zlib': True, 'complevel': 1, 'chunksizes': chunksizes}}
+    ds.to_netcdf(save_path, encoding=enc)
 
 
 def save_layers(
@@ -262,16 +261,18 @@ def save_layers(
     codes: set = frozenset(),
 ) -> None:
     """Write map layers to a (layer, cell) NetCDF with save2nc: `layers` yields each layer of `layer_index`, in order,
-    as a (n_cells,) array, each placed as one row of the file's float32 array as it comes. `codes` names the layers that hold
-    category codes (a mosaic: the dominant land use / option of each cell); they are left out of the file's
-    value_range, which describes its values (get_mag over the other layers)."""
+    as a (n_cells,) array, each placed as one row of the file's float32 array as it comes.
+
+    Each layer's colour range is stored beside it: the [0.5 %, 99.5 %] quantiles of its finite non-zero values. NaN
+    for a layer with no such value, and for the layers `codes` names (they hold category codes, a mosaic: the
+    dominant land use / option of each cell, not values)."""
     stack = np.empty((len(layer_index), n_cells), dtype=np.float32)
-    non_zero = []                                       # the finite non-zero values of the value layers
+    value_range = np.full((len(layer_index), 2), np.nan, dtype=np.float32)
     for position, (label, values) in enumerate(zip(layer_index, layers)):
         stack[position] = values
-        if label not in codes:
-            non_zero.append(values[np.isfinite(values) & (values != 0)])
-    value_range = get_mag(xr.DataArray(np.concatenate(non_zero) if non_zero else np.zeros(0, np.float32)))
+        non_zero = values[np.isfinite(values) & (values != 0)]
+        if label not in codes and non_zero.size:
+            value_range[position] = np.quantile(non_zero, [0.005, 0.995])
     stack = xr.DataArray(
         stack,
         dims=['layer', 'cell'],
@@ -852,186 +853,182 @@ def write_dvar_area(data: Data, yr_cal: int, path: str | Path) -> str:
 
 # ── Quantity ─────────────────────────────────────────────────────────────────
 
-def write_quantity(data: Data, yr_cal: int, path: str) -> np.ndarray:
-    """No annualisation needed: `get_actual_production_lyr()` returns an annual
-    production rate (tonnes/KL per year) for `yr_cal`, independent of the gap
-    to the previous simulated year — dividing by `gap` would double-annualise it.
+def write_quantity(data: Data, yr_cal: int, path: str | Path) -> str:
+    """The production (t or kL a year) of every commodity: the comparison with demand (quantity_comparison, from the
+    stored Production), the region table (quantity_production_t_separate.csv: both region levels and AUSTRALIA, ag /
+    non-ag / ag-management rows), and the map layers (xr_quantities_*.nc: the layers with an AUSTRALIA row, sorted,
+    and the land-use mosaic where the cell produces; the sum file: every lm x commodity, ag + ag-management + non-ag).
 
-    Write commodity production quantities for a specific year.
+    A cell's production is share x the quantity of each product its land use makes there, at the product's commodity
+    (data.LU2PR, data.PR2CM); every share counts, as in the stored Production and the solver's demand rows. Not
+    annualised: the quantity matrices are an annual rate for `yr_cal`. See docs/FINDINGS.md, 20260612."""
+    path = Path(path)
+    lms = ['ALL', *data.LANDMANS]
 
-    Covers: quantity comparison summary CSV, and per-category spatial NetCDF/CSV outputs.
-    'yr_cal' is calendar year. Includes impacts of land-use change, productivity
-    increases, and climate change on yield.
-    See docs/FINDINGS.md, 20260612.
-    """
+    def mosaic_of(file_name, **labels):
+        """The mosaic layer at `labels` of a file write_dvar_and_mosaic_map wrote."""
+        with xr.open_dataset(path / file_name) as dvar_file:
+            return cfxr.decode_compress_to_multi_index(dvar_file, 'layer')['data'].sel(**labels).values
 
-    # ==================== Total / Comparison Summary ====================
-
-    simulated_year_list = sorted(list(data.lumaps.keys()))
-    yr_idx_sim = simulated_year_list.index(yr_cal)
-    yr_cal_sim_pre = simulated_year_list[yr_idx_sim - 1]
-
+    # ── Production against demand (not the base year: no earlier year to compare) ──
     if yr_cal > data.YR_CAL_BASE:
-        assert data.YR_CAL_BASE <= yr_cal_sim_pre < yr_cal, f"yr_cal_sim_pre ({yr_cal_sim_pre}) must be >= {data.YR_CAL_BASE} and < {yr_cal}"
+        simulated_years = sorted(data.lumaps)
+        yr_cal_sim_pre = simulated_years[simulated_years.index(yr_cal) - 1]
         prod_base = np.array(data.prod_data[yr_cal_sim_pre]['Production'])
         prod_targ = np.array(data.prod_data[yr_cal]['Production'])
         demands = data.DEMAND_C.sel(year=yr_cal, Commodity=data.COMMODITIES).values
         pd.DataFrame({
-            'Commodity': [i[0].capitalize() + i[1:] for i in data.COMMODITIES],
+            'Commodity': [name[0].capitalize() + name[1:] for name in data.COMMODITIES],
             'Prod_base_year (tonnes, KL)': prod_base,
             'Prod_targ_year (tonnes, KL)': prod_targ,
             'Demand (tonnes, KL)': demands,
             'Abs_diff (tonnes, KL)': prod_targ - demands,
             'Prop_diff (%)': (prod_targ / demands) * 100,
             'Year': yr_cal,
-        }).to_csv(Path(path) / f'quantity_comparison_{yr_cal}.csv', index=False)
+        }).to_csv(path / f'quantity_comparison_{yr_cal}.csv', index=False)
 
-    # ==================== Separate Spatial Outputs ====================
+    # ── The quantity of each product per cell (as data.get_potential_production_lyr computes it) ──
+    yr_idx = yr_cal - data.YR_CAL_BASE
+    ag_q_mrp = ag_quantity.get_quantity_matrices(data, yr_idx).astype(np.float32)                      # (lm, cell, product)
+    non_ag_q_crk = non_ag_quantity.get_quantity_matrix(data, ag_q_mrp).astype(np.float32)            # (Commodity, cell, lu)
+    am_q_mrp = ag_quantity.get_agricultural_management_quantity_matrices(data, ag_q_mrp, yr_idx)      # {option: (lm, cell, product)}
 
-    # Get the commodity quantity dataarrays (spatial layers, (tonnes/KL)/(cell)). The default threshold (0.01) is a map
-    # CLEAN-UP: a cell whose total ag / non-ag / ag-mgt share is at or below 1 % is zeroed before the product, so the
-    # layers and the per-region tables below do not carry slivers. It makes these layers sum to slightly LESS than the
-    # Production total in `data.prod_data` (the comparison CSV above), which counts every share (threshold 0) as the
-    # solver's demand rows did.
-    ag_q_mrc, non_ag_p_rc, am_p_amrc = data.get_actual_production_lyr(yr_cal)
+    # ── Production entries ──
+    ag, ag_product = entries.by_product(entries.ag_shares(data, yr_cal), data)
+    production_ag = ag._replace(value=ag.value * ag_q_mrp[ag.codes['lm'], ag.cell, ag_product])
 
-    ag_q_mrc  = add_all(ag_q_mrc,  ['lm'])
-    am_p_amrc = add_all(am_p_amrc, ['lm', 'Commodity'])
+    am, am_product = entries.by_product(entries.am_shares(data, yr_cal), data)
+    am_quantity = np.zeros(am.cell.size, np.float32)
+    for am_idx, option in enumerate(data.AG_MAN_DESC):
+        on = am.codes['am'] == am_idx
+        am_quantity[on] = am_q_mrp[option][am.codes['lm'][on], am.cell[on], am_product[on]]
+    production_am = am._replace(value=am.value * am_quantity)
 
-    ag_q_mrc  = ag_q_mrc.assign_coords(region_state=('cell', data.REGION_STATE_NAME), region_NRM=('cell', data.REGION_NRM_NAME))
-    non_ag_p_rc = non_ag_p_rc.assign_coords(region_state=('cell', data.REGION_STATE_NAME), region_NRM=('cell', data.REGION_NRM_NAME))
-    am_p_amrc = am_p_amrc.assign_coords(region_state=('cell', data.REGION_STATE_NAME), region_NRM=('cell', data.REGION_NRM_NAME))
-
-    # ==================== Region Level Aggregation ====================
-
-    REGION_LEVELS = ['region_state', 'region_NRM']
-    ag_q_df, ag_q_df_AUS = to_region_and_aus_df(ag_q_mrc, ['lm', 'Commodity'], yr_cal, region_levels=REGION_LEVELS)
-    non_ag_q_df, non_ag_q_df_AUS = to_region_and_aus_df(non_ag_p_rc, ['Commodity'], yr_cal, region_levels=REGION_LEVELS)
-    am_q_df, am_q_df_AUS = to_region_and_aus_df(am_p_amrc, ['am', 'lm', 'Commodity'], yr_cal, region_levels=REGION_LEVELS)
-
-    ag_q_df   = ag_q_df.assign(Type='Agricultural').rename(columns={'Value': 'Production (t/KL)'})
-    non_ag_q_df = non_ag_q_df.assign(Type='Non_Agricultural').rename(columns={'Value': 'Production (t/KL)'})
-    am_q_df   = am_q_df.assign(Type='Agricultural_Management').rename(columns={'Value': 'Production (t/KL)'})
-
-    pd.concat([ag_q_df, non_ag_q_df, am_q_df]
-        ).rename(columns={'lm': 'Water_supply'}
-        ).infer_objects(copy=False
-        ).replace({'dry': 'Dryland', 'irr': 'Irrigated'}
-        ).to_csv(Path(path) / f'quantity_production_t_separate_{yr_cal}.csv', index=False)
-    
-    
-    # ==================== Agricultural: Stack, Mosaic, Save ====================
-    valid_ag_layers = pd.MultiIndex.from_frame(ag_q_df_AUS[['lm', 'Commodity']]).sort_values()
-    ag_q_mrc_stack = ag_q_mrc.stack(layer=['lm','Commodity']).sel(layer=valid_ag_layers)
-
-    ag_mosaic = cfxr.decode_compress_to_multi_index(
-        xr.load_dataset(Path(path) / f'xr_dvar_ag_{yr_cal}.nc'), 'layer')['data'
-        ].sel(lu='ALL', lm='ALL').rename({'lu':'Commodity'})
-    ag_mosaic_valid = ag_mosaic.where(ag_q_mrc.sum('Commodity').transpose('cell', ...)).expand_dims('Commodity')
-    ag_mosaic_stack = ag_mosaic_valid.stack(layer=['lm','Commodity'])
-    ag_mosaic_stack = ag_mosaic_stack.sel(
-        layer=ag_mosaic_stack['layer']['lm'].isin(valid_ag_layers.get_level_values('lm'))
+    non_ag = entries.non_ag_shares(data, yr_cal)
+    commodity, entry = np.nonzero(non_ag_q_crk[:, non_ag.cell, non_ag.codes['lu']])                 # the commodities each share yields
+    production_non_ag = entries.Entries(
+        labels={
+            'Commodity': data.COMMODITIES,
+        },
+        codes={
+            'Commodity': commodity,
+        },
+        cell=non_ag.cell[entry],
+        value=non_ag.value[entry] * non_ag_q_crk[commodity, non_ag.cell[entry], non_ag.codes['lu'][entry]],
     )
 
-    ag_q_mrc_cat_stack = xr.concat([ag_mosaic_stack, ag_q_mrc_stack], dim='layer').drop_vars(['region_state', 'region_NRM'], errors='ignore').compute()
-    
-    
-    # ==================== Non-Agricultural: Stack, Mosaic, Save ====================
-    valid_non_ag_layers = pd.MultiIndex.from_frame(non_ag_q_df_AUS[['Commodity']]).sort_values()
+    # ── Table ──
+    ag_table = entries.region_table(production_ag, data, yr_cal, all_dims=['lm'])
+    non_ag_table = entries.region_table(production_non_ag, data, yr_cal, all_dims=[])
+    am_table = entries.region_table(production_am, data, yr_cal, all_dims=['lm', 'Commodity'])
+    (
+        pd.concat([
+            ag_table.assign(Type='Agricultural'),
+            non_ag_table.assign(Type='Non_Agricultural'),
+            am_table.assign(Type='Agricultural_Management'),
+        ])
+        .rename(columns={'Value': 'Production (t/KL)', 'lm': 'Water_supply'})
+        .replace({'dry': 'Dryland', 'irr': 'Irrigated'})
+        .to_csv(path / f'quantity_production_t_separate_{yr_cal}.csv', index=False)
+    )
 
-    if non_ag_q_df_AUS['Value'].abs().sum() < 1e-3:
-        non_ag_p_rc_cat_stack = xr.DataArray(
-            np.zeros((1, data.NCELLS), dtype=np.float32),
-            dims=['Commodity', 'cell'],
-            coords={'Commodity': ['ALL'], 'cell': range(data.NCELLS)}
-        ).stack(layer=['Commodity'])
+    # ── Agricultural layers: the mosaic (Commodity 'ALL') of the lm with a layer, where the cell produces at that
+    #    lm; then the layers with an AUSTRALIA row ──
+    ag_mosaic = mosaic_of(f'xr_dvar_ag_{yr_cal}.nc', lm='ALL', lu='ALL')
+    valid = entries.australia_layers(ag_table, ['lm', 'Commodity'])
+    mosaic_index = pd.MultiIndex.from_tuples(
+        [(lm, 'ALL') for lm in lms if lm in valid.get_level_values('lm')],
+        names=['lm', 'Commodity'],
+    )
+    mosaic_layers = (np.where(total != 0, ag_mosaic, np.nan) for total in entries.layers(production_ag, mosaic_index, data.NCELLS))
+    save_layers(
+        mosaic_index.append(valid),
+        chain(mosaic_layers, entries.layers(production_ag, valid, data.NCELLS)),
+        data.NCELLS,
+        path / f'xr_quantities_agricultural_{yr_cal}.nc',
+        codes=set(mosaic_index),
+    )
+
+    # ── Non-agricultural layers: the mosaic, then the layers with an AUSTRALIA row; one zero layer when none ──
+    mosaic_index = pd.MultiIndex.from_tuples([('ALL',)], names=['Commodity'])
+    if non_ag_table.query('region == "AUSTRALIA"').empty:
+        save_layers(
+            mosaic_index,
+            [np.zeros(data.NCELLS, np.float32)],
+            data.NCELLS,
+            path / f'xr_quantities_non_agricultural_{yr_cal}.nc',
+        )
     else:
-        non_ag_p_rc_stack = non_ag_p_rc.stack(layer=['Commodity']).sel(layer=valid_non_ag_layers)
-
-        non_ag_mosaic = cfxr.decode_compress_to_multi_index(
-            xr.load_dataset(Path(path) / f'xr_dvar_non_ag_{yr_cal}.nc'), 'layer')['data'
-            ].sel(lu='ALL').rename({'lu':'Commodity'})
-        non_ag_mosaic_stack = non_ag_mosaic.expand_dims('Commodity').stack(layer=['Commodity'])
-
-        non_ag_p_rc_cat_stack = xr.concat([non_ag_mosaic_stack, non_ag_p_rc_stack], dim='layer').drop_vars(['region_state', 'region_NRM'], errors='ignore').compute()
-
-
-    # ==================== Agricultural Management: Stack, Mosaic, Save ====================
-    valid_am_layers = pd.MultiIndex.from_frame(am_q_df_AUS[['am', 'lm', 'Commodity']]).sort_values()
-
-    if am_q_df_AUS['Value'].abs().sum() < 1e-3:
-        am_p_amrc_cat_stack = xr.DataArray(
-            np.zeros((1, 1, 1, data.NCELLS), dtype=np.float32),
-            dims=['am', 'lm', 'Commodity', 'cell'],
-            coords={'am': ['ALL'], 'lm': ['ALL'], 'Commodity': ['ALL'], 'cell': range(data.NCELLS)}
-        ).stack(layer=['am','lm','Commodity'])
-
-    else:
-        am_p_amrc_stack = am_p_amrc.stack(layer=['am','lm','Commodity']).sel(layer=valid_am_layers)
-
-        am_mosaic = cfxr.decode_compress_to_multi_index(
-            xr.load_dataset(Path(path) / f'xr_dvar_am_{yr_cal}.nc'), 'layer')['data'
-            ].sel(am='ALL', lm='ALL').sel(lu='ALL').rename({'lu':'Commodity'})
-        am_mosaic_valid = am_mosaic.where(am_p_amrc.sum('am').transpose('cell', ...)).expand_dims('am')
-        am_mosaic_stack = am_mosaic_valid.stack(layer=['am','lm','Commodity'])
-        am_mosaic_stack = am_mosaic_stack.sel(
-            layer=(
-                am_mosaic_stack['layer']['Commodity'].isin(valid_am_layers.get_level_values('Commodity')) &
-                am_mosaic_stack['layer']['lm'].isin(valid_am_layers.get_level_values('lm'))
-            )
+        valid = entries.australia_layers(non_ag_table, ['Commodity'])
+        save_layers(
+            mosaic_index.append(valid),
+            chain([mosaic_of(f'xr_dvar_non_ag_{yr_cal}.nc', lu='ALL')], entries.layers(production_non_ag, valid, data.NCELLS)),
+            data.NCELLS,
+            path / f'xr_quantities_non_agricultural_{yr_cal}.nc',
+            codes=set(mosaic_index),
         )
 
-        am_p_amrc_cat_stack = xr.concat([am_mosaic_stack, am_p_amrc_stack], dim='layer').drop_vars(['region_state', 'region_NRM'], errors='ignore').compute()
+    # ── Ag-management layers: the mosaic (am 'ALL') of the lm and commodity with a layer, where the options' production
+    #    at that (lm, commodity) is not 0; then the layers with an AUSTRALIA row; one zero layer when none ──
+    if am_table.query('region == "AUSTRALIA"').empty:
+        save_layers(
+            pd.MultiIndex.from_tuples([('ALL', 'ALL', 'ALL')], names=['am', 'lm', 'Commodity']),
+            [np.zeros(data.NCELLS, np.float32)],
+            data.NCELLS,
+            path / f'xr_quantities_agricultural_management_{yr_cal}.nc',
+        )
+    else:
+        am_mosaic = mosaic_of(f'xr_dvar_am_{yr_cal}.nc', am='ALL', lm='ALL', lu='ALL')
+        valid = entries.australia_layers(am_table, ['am', 'lm', 'Commodity'])
+        mosaic_index = pd.MultiIndex.from_tuples(
+            [('ALL', lm, commodity)
+             for lm in lms if lm in valid.get_level_values('lm')
+             for commodity in ['ALL', *data.COMMODITIES] if commodity in valid.get_level_values('Commodity')],
+            names=['am', 'lm', 'Commodity'],
+        )
+        mosaic_layers = (np.where(total != 0, am_mosaic, np.nan) for total in entries.layers(production_am, mosaic_index, data.NCELLS))
+        save_layers(
+            mosaic_index.append(valid),
+            chain(mosaic_layers, entries.layers(production_am, valid, data.NCELLS)),
+            data.NCELLS,
+            path / f'xr_quantities_agricultural_management_{yr_cal}.nc',
+            codes=set(mosaic_index),
+        )
 
-    save2nc(ag_q_mrc_cat_stack, Path(path) / f'xr_quantities_agricultural_{yr_cal}.nc')
-
-    save2nc(non_ag_p_rc_cat_stack, Path(path) / f'xr_quantities_non_agricultural_{yr_cal}.nc')
-    save2nc(am_p_amrc_cat_stack, Path(path) / f'xr_quantities_agricultural_management_{yr_cal}.nc')
-
-
-    # ==================== Sum (Ag + Am + NonAg): Stack and Save ====================
-    # Sum ag + am (summed over 'am'); non_ag assigned to lm='dry' to avoid double counting
-    am_sum_mrc = am_p_amrc.sel(lm=['dry', 'irr'], Commodity=[c for c in am_p_amrc.coords['Commodity'].values if c != 'ALL']).sum('am')
-    non_ag_as_dry = non_ag_p_rc.expand_dims('lm').assign_coords(lm=['dry']).reindex(lm=['dry', 'irr'], fill_value=0)
-
-    sum_dry_irr = (ag_q_mrc.sel(lm=['dry', 'irr'])
-                   + am_sum_mrc.reindex_like(ag_q_mrc.sel(lm=['dry', 'irr']), fill_value=0)
-                   + non_ag_as_dry.reindex_like(ag_q_mrc.sel(lm=['dry', 'irr']), fill_value=0))
-
-    sum_all = sum_dry_irr.sum('lm', keepdims=True).assign_coords(lm=['ALL'])
-    sum_mrc = xr.concat([sum_all, sum_dry_irr], dim='lm')
-
-    # Float layers: per-commodity production sums
-    sum_mrc_stack = sum_mrc.stack(layer=['lm', 'Commodity'])
-
-    # Mosaic layers: use xr_map_lumap for Commodity='ALL' (categorical land-use map with lm splits)
-    lumap_mosaic = cfxr.decode_compress_to_multi_index(
-        xr.load_dataset(Path(path) / f'xr_map_lumap_{yr_cal}.nc'), 'layer')['data'].unstack('layer')
-    sum_mosaic = lumap_mosaic.expand_dims('Commodity').assign_coords(Commodity=['ALL'])
-    sum_mosaic_stack = sum_mosaic.stack(layer=['lm', 'Commodity'])
-
-    sum_cat_stack = xr.concat([sum_mosaic_stack, sum_mrc_stack], dim='layer').drop_vars(['region_state', 'region_NRM'], errors='ignore').compute()
-    save2nc(sum_cat_stack, Path(path) / f'xr_quantities_sum_{yr_cal}.nc')
-
-
-    # Record max cell value for report generation later (e.g., for setting colorbar limits)
-    prod_magnitudes = {
-        'ag':     {cm: get_mag(ag_q_mrc.sel(Commodity=cm)) for cm in data.COMMODITIES},
-        'non_ag': {cm: get_mag(non_ag_p_rc.sel(Commodity=cm)) for cm in data.COMMODITIES},
-        'am':     {cm: get_mag(am_p_amrc.sel(Commodity=cm)) for cm in data.COMMODITIES},
-        'sum':    {cm: get_mag(sum_mrc.sel(Commodity=cm)) for cm in data.COMMODITIES},
-    }
-    
-    commodity_magnitudes = {'production': {}}
-    for cm in data.COMMODITIES:
-        vals = [*prod_magnitudes['ag'][cm], *prod_magnitudes['non_ag'][cm], *prod_magnitudes['am'][cm], *prod_magnitudes['sum'][cm]]
-        commodity_magnitudes['production'][cm] = [i for i in vals if not np.isnan(i)]  # Filter out None values (in case some categories don't produce certain commodities)
-    
-    return (
-        f"Separate quantity production written for year {yr_cal}", 
-        commodity_magnitudes
+    # ── Sum (ag + ag-management + non-ag, non-ag at lm 'dry'): the land-use map of each lm (Commodity 'ALL'), then
+    #    every lm x commodity ──
+    production_sum = entries.concat(
+        production_ag,
+        entries.sum_over(production_am, 'am'),
+        entries.Entries(
+            labels={
+                'lm': data.LANDMANS,
+                'Commodity': data.COMMODITIES,
+            },
+            codes={
+                'lm': np.full(production_non_ag.cell.size, data.LANDMANS.index('dry')),
+                'Commodity': production_non_ag.codes['Commodity'],
+            },
+            cell=production_non_ag.cell,
+            value=production_non_ag.value,
+        ),
+    )
+    with xr.open_dataset(path / f'xr_map_lumap_{yr_cal}.nc') as lumap_file:
+        lumap = cfxr.decode_compress_to_multi_index(lumap_file, 'layer')['data'].transpose('layer', 'cell').load()
+    mosaic_index = pd.MultiIndex.from_tuples(
+        [(lm, 'ALL') for (lm,) in lumap.indexes['layer']],
+        names=['lm', 'Commodity'],
+    )
+    sum_index = pd.MultiIndex.from_product([lms, data.COMMODITIES], names=['lm', 'Commodity'])
+    save_layers(
+        mosaic_index.append(sum_index),
+        chain(lumap.values, entries.layers(production_sum, sum_index, data.NCELLS)),
+        data.NCELLS,
+        path / f'xr_quantities_sum_{yr_cal}.nc',
+        codes=set(mosaic_index),
     )
 
+    return f"Separate quantity production written for year {yr_cal}"
 
 
 # ── Economics ────────────────────────────────────────────────────────────────

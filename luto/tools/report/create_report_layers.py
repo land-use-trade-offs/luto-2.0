@@ -754,14 +754,30 @@ def save_input_layers(raw_dir: str, save_dir: str):
     print('Input layers saved.', flush=True)
 
 
-def value_range(files_df: pd.DataFrame) -> tuple:
-    """The colour range shared by a set of map files: the min and max of their `value_range` attributes (each file's
-    [0.5 %, 99.5 %] quantiles of its non-zero values, written by write_output.save2nc), over every file and year."""
-    ranges = []
+def value_range(files_df: pd.DataFrame, by: str | None = None) -> tuple | dict:
+    """The colour range of the map files in `files_df`, from each layer's range (the file's value_range(layer, bound),
+    written by write_output.save_layers): the min of the lows and the max of the highs, over every file and year.
+
+    by: None, one range over every layer (low, high); a level of the layer index (e.g. 'Commodity'), one range per
+    label of it {label: (low, high)}. A layer without a range (a code layer, an empty layer: NaN) is left out; a
+    group with none has the range (0, 0), as get_mag gives an empty layer."""
+    frames = []
     for path in files_df['path']:
         with xr.open_dataset(path) as map_file:
-            ranges.append(map_file['data'].attrs['value_range'])
-    return (min(low for low, _ in ranges), max(high for _, high in ranges))
+            ranges = cfxr.decode_compress_to_multi_index(map_file, 'layer')['value_range']
+            frames.append(pd.DataFrame({
+                'group': ranges.indexes['layer'].get_level_values(by) if by else 'every layer',
+                'low': ranges.sel(bound='low').values,
+                'high': ranges.sel(bound='high').values,
+            }))
+    grouped = (
+        pd.concat(frames)
+        .groupby('group')
+        .agg(low=('low', 'min'), high=('high', 'max'))
+        .fillna(0.0)
+    )
+    ranges = {group: (float(row.low), float(row.high)) for group, row in grouped.iterrows()}
+    return ranges if by else ranges['every layer']
 
 
 def save_report_layer(raw_data_dir: str):
@@ -1166,9 +1182,8 @@ def save_report_layer(raw_data_dir: str):
 
     files_quantities = files.query('base_name.str.contains("quantities")')
     
-    prod_magnitudes = cell_magnitudes['production']
-    prod_min_max = {k: (min(v), max(v)) for k, v in prod_magnitudes.items()}
-    # The range is shared per commodity across Ag / Ag Mgt / Non-Ag; only Ag Mgt (a change in
+    prod_min_max = value_range(files_quantities, by='Commodity')
+    # The range is shared per commodity across Ag / Ag Mgt / Non-Ag / Sum; only Ag Mgt (a change in
     # production) can go below 0, so the other layers start their colour bar at 0.
     prod_min_max_nonneg = {k: (max(0, lo), hi) for k, (lo, hi) in prod_min_max.items()}
 
