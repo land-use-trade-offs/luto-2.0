@@ -281,7 +281,8 @@ def get_map2json(
 
     min_layer_total: a display cut. A value layer whose |Σ over cells| is at or below it is not shown (the area maps:
     1 ha, the cut the area writers applied before 2026-12-07; the files hold every layer). Integer (mosaic) layers
-    are always shown.
+    are always shown, and so is the layer whose labels are all 'ALL' (the file's total; in a year with nothing to
+    show, the zero layer the writer puts there), so the map of every file has a layer.
 
     For each unique (combo × year) one JS file is written per combo (all years)
     plus a companion ``<prefix>__index.js`` with the dimension tree and per-combo
@@ -353,7 +354,7 @@ def get_map2json(
             layer_arr = xr_arr.sel(**sel)
             layer_arr = layer_arr.sum([dim for dim in layer_arr.dims if dim != 'cell'])
             vals = np.asarray(layer_arr.values).reshape(-1).copy()
-            if min_layer_total is not None and not isInt and abs(np.nansum(vals)) <= min_layer_total:
+            if min_layer_total is not None and not isInt and abs(np.nansum(vals)) <= min_layer_total and set(sel.values()) != {'ALL'}:
                 continue
             arr_sel = xr.DataArray(vals, dims=('cell',), coords=is_selected_coords)
             tasks.append(delayed(map2cells)(
@@ -550,8 +551,13 @@ def get_map2json_paged(
     float_magnitude: tuple,
     save_path: str,
     chunk_num: int = 1,
+    min_layer_total: float | None = None,
 ) -> None:
     """Convert chunked NCs (NVIS/SNES/ECNES) to paged JS layer files.
+
+    min_layer_total: a display cut, as get_map2json's: a layer whose |Σ over cells| is at or below it is not shown
+    (1 ha, the cut the GBF3 / GBF4 writers applied before 2026-12-08; the files hold every non-zero layer). An item's
+    layer whose other labels are all 'ALL' is always shown.
 
     chunk_num controls how many chunk NC files are merged into one JS output.
     Each chunk NC holds N species (default 10). chunk_num=10 → 100 species per JS file.
@@ -651,6 +657,8 @@ def get_map2json_paged(
                     vals = np.asarray(vals).squeeze()
                     if vals.ndim != 1:
                         vals = vals.reshape(-1)
+                    if min_layer_total is not None and abs(np.nansum(vals)) <= min_layer_total and set(sel_no_sp.values()) != {'ALL'}:
+                        continue
                     arr_sel = xr.DataArray(vals, dims=('cell',), coords=is_selected_coords)
                     tasks.append(delayed(map2cells)(
                         arr_sel, False, hierarchy_tp, float_magnitude, None, real_area_1d,
@@ -898,52 +906,30 @@ def save_report_layer(raw_data_dir: str):
 
     files_bio = files.query('base_name.str.contains("biodiversity")')
     
-    bio_quality_vals = [v for lst in cell_magnitudes.get('bio_quality', {}).values() for v in lst]
-    gbf3_vals        = [v for lst in cell_magnitudes.get('biodiversity_GBF3',       {}).values() for v in lst]
-    gbf4_snes_vals   = [v for lst in cell_magnitudes.get('biodiversity_GBF4_SNES',  {}).values() for v in lst]
-    gbf4_ecnes_vals  = [v for lst in cell_magnitudes.get('biodiversity_GBF4_ECNES', {}).values() for v in lst]
-    gbf8_vals        = [v for lst in cell_magnitudes.get('biodiversity_GBF8',       {}).values() for v in lst]
     
-    bio_min_max        = (min(bio_quality_vals),    max(bio_quality_vals))   # bio_quality always has values 
-    gbf3_min_max       = (min(gbf3_vals),           max(gbf3_vals))          if gbf3_vals          else bio_min_max
-    gbf4_snes_min_max  = (min(gbf4_snes_vals),      max(gbf4_snes_vals))     if gbf4_snes_vals     else bio_min_max
-    gbf4_ecnes_min_max = (min(gbf4_ecnes_vals),     max(gbf4_ecnes_vals))    if gbf4_ecnes_vals    else bio_min_max
-    gbf8_min_max       = (min(gbf8_vals),           max(gbf8_vals))          if gbf8_vals          else bio_min_max
+    bio_min_max        = value_range(files_bio.query('base_name.str.startswith("xr_biodiversity_overall_priority")'))
     
     
-    # Per-backend scale for the quality maps: RHI carries native 0-100 units while every other
-    # quality backend runs 0-1, so ONE shared (min, max) washes every non-RHI backend into the
-    # bottom of the colour ramp. Quantiles come from the 'all' files so each backend keeps a
-    # single scale across the Ag / NonAg / Am / All views.
-    bio_backend_min_max = {}
-    for _p in files_bio.query('base_name == "xr_biodiversity_overall_priority_all"')['path']:
-        _arr = cfxr.decode_compress_to_multi_index(xr.open_dataset(_p, chunks={}), 'layer')['data']
-        for _backend in _arr['layer'].to_index().unique(level='backend'):
-            _vals = np.asarray(_arr.sel(backend=_backend).values).ravel()
-            _vals = _vals[(_vals != 0) & np.isfinite(_vals)]
-            if _vals.size:
-                _lo, _hi = float(np.nanquantile(_vals, 0.005)), float(np.nanquantile(_vals, 0.995))
-                _prev = bio_backend_min_max.get(str(_backend))
-                bio_backend_min_max[str(_backend)] = ((min(_lo, _prev[0]), max(_hi, _prev[1]))
-                                                      if _prev else (_lo, _hi))
-        _arr.close()
-    bio_backend_min_max = bio_backend_min_max or bio_min_max
+    # Per-backend scale for the quality maps: RHI carries native 0-100 units while every other quality backend runs
+    # 0-1, so one shared (min, max) washes every non-RHI backend into the bottom of the colour ramp. The ranges come
+    # from the 'all' files, so each backend keeps one scale across the Ag / NonAg / Am / All views.
+    bio_backend_min_max = value_range(files_bio.query('base_name == "xr_biodiversity_overall_priority_all"'), by='backend')
 
     # Quality layers
     bio_overall_ag = files_bio.query('base_name == "xr_biodiversity_overall_priority_ag"')
-    get_map2json(bio_overall_ag, None, bio_backend_min_max, f'{SAVE_DIR}/map_layers/map_bio_overall_Ag.js')
+    get_map2json(bio_overall_ag, None, bio_backend_min_max, f'{SAVE_DIR}/map_layers/map_bio_overall_Ag.js', min_layer_total=1)     # display cut: 1 ha
     print('│   ├── Biodiversity Overall Ag layer saved.')
 
     bio_overall_nonag = files_bio.query('base_name == "xr_biodiversity_overall_priority_non_ag"')
-    get_map2json(bio_overall_nonag, None, bio_backend_min_max, f'{SAVE_DIR}/map_layers/map_bio_overall_NonAg.js')
+    get_map2json(bio_overall_nonag, None, bio_backend_min_max, f'{SAVE_DIR}/map_layers/map_bio_overall_NonAg.js', min_layer_total=1)     # display cut: 1 ha
     print('│   ├── Biodiversity Overall Non-Ag layer saved.')
 
     bio_overall_am = files_bio.query('base_name == "xr_biodiversity_overall_priority_ag_management"')
-    get_map2json(bio_overall_am, None, bio_backend_min_max, f'{SAVE_DIR}/map_layers/map_bio_overall_Am.js')
+    get_map2json(bio_overall_am, None, bio_backend_min_max, f'{SAVE_DIR}/map_layers/map_bio_overall_Am.js', min_layer_total=1)     # display cut: 1 ha
     print('│   ├── Biodiversity Overall Am layer saved.')
 
     bio_overall_all = files_bio.query('base_name == "xr_biodiversity_overall_priority_all"')
-    get_map2json(bio_overall_all, None, bio_backend_min_max, f'{SAVE_DIR}/map_layers/map_bio_overall_All.js')
+    get_map2json(bio_overall_all, None, bio_backend_min_max, f'{SAVE_DIR}/map_layers/map_bio_overall_All.js', min_layer_total=1)     # display cut: 1 ha
     print('│   ├── Biodiversity Overall All layer saved.')
 
 
@@ -968,6 +954,7 @@ def save_report_layer(raw_data_dir: str):
 
     # GBF3-NVIS (chunked)
     if settings.WRITE_GBF3_NVIS != 'off':
+        gbf3_min_max = value_range(pd.DataFrame({'path': sorted(Path(raw_data_dir).glob('out_*/xr_biodiversity_GBF3_NVIS_*_chunks/chunk_*.nc'))}))
         _nvis_types = [
             ('xr_biodiversity_GBF3_NVIS_ag',             'map_bio_GBF3_NVIS_Ag',    'Biodiversity GBF3_NVIS Ag'),
             ('xr_biodiversity_GBF3_NVIS_ag_management',  'map_bio_GBF3_NVIS_Am',    'Biodiversity GBF3_NVIS Am'),
@@ -976,11 +963,12 @@ def save_report_layer(raw_data_dir: str):
         ]
         for base_pat, map_name, label in _nvis_types:
             cdirs = find_chunks_dirs(raw_data_dir, base_pat, sorted(settings.SIM_YEARS))
-            get_map2json_paged(cdirs, gbf3_min_max, f'{SAVE_DIR}/map_layers/{map_name}.js', chunk_num=10)
+            get_map2json_paged(cdirs, gbf3_min_max, f'{SAVE_DIR}/map_layers/{map_name}.js', chunk_num=10, min_layer_total=1)     # display cut: 1 ha
             print(f'│   ├── {label} layer saved.')
 
     # GBF4-SNES (chunked)
     if settings.WRITE_GBF4_SNES != 'off':
+        gbf4_snes_min_max = value_range(pd.DataFrame({'path': sorted(Path(raw_data_dir).glob('out_*/xr_biodiversity_GBF4_SNES_*_chunks/chunk_*.nc'))}))
         _snes_types = [
             ('xr_biodiversity_GBF4_SNES_ag',            'map_bio_GBF4_SNES_Ag',    'Biodiversity GBF4_SNES Ag'),
             ('xr_biodiversity_GBF4_SNES_ag_management', 'map_bio_GBF4_SNES_Am',    'Biodiversity GBF4_SNES Am'),
@@ -989,11 +977,12 @@ def save_report_layer(raw_data_dir: str):
         ]
         for base_pat, map_name, label in _snes_types:
             cdirs = find_chunks_dirs(raw_data_dir, base_pat, sorted(settings.SIM_YEARS))
-            get_map2json_paged(cdirs, gbf4_snes_min_max, f'{SAVE_DIR}/map_layers/{map_name}.js', chunk_num=10)
+            get_map2json_paged(cdirs, gbf4_snes_min_max, f'{SAVE_DIR}/map_layers/{map_name}.js', chunk_num=10, min_layer_total=1)     # display cut: 1 ha
             print(f'│   ├── {label} layer saved.')
 
     # GBF4-ECNES (chunked)
     if settings.WRITE_GBF4_ECNES != 'off':
+        gbf4_ecnes_min_max = value_range(pd.DataFrame({'path': sorted(Path(raw_data_dir).glob('out_*/xr_biodiversity_GBF4_ECNES_*_chunks/chunk_*.nc'))}))
         _ecnes_types = [
             ('xr_biodiversity_GBF4_ECNES_ag',            'map_bio_GBF4_ECNES_Ag',    'Biodiversity GBF4_ECNES Ag'),
             ('xr_biodiversity_GBF4_ECNES_ag_management', 'map_bio_GBF4_ECNES_Am',    'Biodiversity GBF4_ECNES Am'),
@@ -1002,33 +991,34 @@ def save_report_layer(raw_data_dir: str):
         ]
         for base_pat, map_name, label in _ecnes_types:
             cdirs = find_chunks_dirs(raw_data_dir, base_pat, sorted(settings.SIM_YEARS))
-            get_map2json_paged(cdirs, gbf4_ecnes_min_max, f'{SAVE_DIR}/map_layers/{map_name}.js', chunk_num=10)
+            get_map2json_paged(cdirs, gbf4_ecnes_min_max, f'{SAVE_DIR}/map_layers/{map_name}.js', chunk_num=10, min_layer_total=1)     # display cut: 1 ha
             print(f'│   ├── {label} layer saved.')
 
     # GBF8
     if settings.GBF8_TARGET != 'off':
+        gbf8_min_max = value_range(files_bio.query('base_name.str.startswith("xr_biodiversity_GBF8")'))
         bio_GBF8_ag = files_bio.query('base_name == "xr_biodiversity_GBF8_species_ag"')
-        get_map2json(bio_GBF8_ag, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_Ag.js')
+        get_map2json(bio_GBF8_ag, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_Ag.js', min_layer_total=1)     # display cut: 1 ha
         print('│   ├── Biodiversity GBF8 Ag layer saved.')
 
         bio_GBF8_am = files_bio.query('base_name == "xr_biodiversity_GBF8_species_ag_management"')
-        get_map2json(bio_GBF8_am, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_Am.js')
+        get_map2json(bio_GBF8_am, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_Am.js', min_layer_total=1)     # display cut: 1 ha
         print('│   ├── Biodiversity GBF8 Am layer saved.')
 
         bio_GBF8_nonag = files_bio.query('base_name == "xr_biodiversity_GBF8_species_non_ag"')
-        get_map2json(bio_GBF8_nonag, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_NonAg.js')
+        get_map2json(bio_GBF8_nonag, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_NonAg.js', min_layer_total=1)     # display cut: 1 ha
         print('│   ├── Biodiversity GBF8 Non-Ag layer saved.')
 
         bio_GBF8_ag_group = files_bio.query('base_name == "xr_biodiversity_GBF8_groups_ag"')
-        get_map2json(bio_GBF8_ag_group, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_groups_Ag.js')
+        get_map2json(bio_GBF8_ag_group, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_groups_Ag.js', min_layer_total=1)     # display cut: 1 ha
         print('│   ├── Biodiversity GBF8 Groups Ag layer saved.')
 
         bio_GBF8_am_group = files_bio.query('base_name == "xr_biodiversity_GBF8_groups_ag_management"')
-        get_map2json(bio_GBF8_am_group, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_groups_Am.js')
+        get_map2json(bio_GBF8_am_group, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_groups_Am.js', min_layer_total=1)     # display cut: 1 ha
         print('│   ├── Biodiversity GBF8 Groups Am layer saved.')
 
         bio_GBF8_nonag_group = files_bio.query('base_name == "xr_biodiversity_GBF8_groups_non_ag"')
-        get_map2json(bio_GBF8_nonag_group, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_groups_NonAg.js')
+        get_map2json(bio_GBF8_nonag_group, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_groups_NonAg.js', min_layer_total=1)     # display cut: 1 ha
         print('│   ├── Biodiversity GBF8 Groups Non-Ag layer saved.')
 
     

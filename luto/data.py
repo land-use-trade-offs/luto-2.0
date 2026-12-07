@@ -259,7 +259,7 @@ class Data:
         #   memory). The cells are labelled 0 … NCELLS-1 (NCELLS is not set yet: the count of MASK).
         agec_crops_file = {2010: "agec_crops.nc", 2021: "Nick_build/crop_economics/agec_crops.nc"}[settings.YR_CAL_BASE]
         with xr.open_dataset(Path(settings.INPUT_DIR) / agec_crops_file) as table:
-            self.AGEC_CROPS = self.get_resfactored_average(table['AGEC_CROPS'], f"agec_crops{base_year_tag}").set_xindex(['field', 'lm', 'lu'])
+            self.AGEC_CROPS = self.get_resfactored_average(table['AGEC_CROPS'], f"agec_crops{base_year_tag}").astype(np.float32).set_xindex(['field', 'lm', 'lu'])   # float64 on file
         agec_lvstk_file = {2010: "agec_lvstk.nc", 2021: "Nick_build/livestock_economics/agec_lvstk.nc"}[settings.YR_CAL_BASE]
         with xr.open_dataset(Path(settings.INPUT_DIR) / agec_lvstk_file) as table:
             self.AGEC_LVSTK = self.get_resfactored_average(table['AGEC_LVSTK'], f"agec_lvstk{base_year_tag}").set_xindex(['field', 'animal'])
@@ -1358,7 +1358,7 @@ class Data:
 
         # base-year ag-mgt dvars: no option was adopted in the base year, so every option is zeros over (m, r, j)
         self.AG_MAN_L_MRJ_DICT = {
-            am: np.zeros((self.NLMS, self.NCELLS, self.N_AG_LUS)) 
+            am: np.zeros((self.NLMS, self.NCELLS, self.N_AG_LUS), dtype=np.float32)
             for am in settings.AG_MANAGEMENTS_TO_LAND_USES
         }
 

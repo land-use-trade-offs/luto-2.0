@@ -2788,7 +2788,10 @@ def process_biodiversity_data(files, SAVE_DIR):
     '''.strip().replace('\n','')
     
     bio_paths = files.query(filter_str).reset_index(drop=True)
+    # display cut: scores of 1 ha or less not shown (the writer cut them before 2026-12-08); a 0 row is the
+    # placeholder the writer adds for a backend without a row of a Type (the base year)
     bio_df = _read_concat(bio_paths['path'])\
+        .query('abs(`Area Weighted Score (ha)`) > 1 or `Area Weighted Score (ha)` == 0', engine='python')\
         .replace(RENAME_AM_NON_AG)\
         .infer_objects(copy=False)\
         .rename(columns={'Contribution Relative to Base Year Level (%)': 'Value (%)'})\
