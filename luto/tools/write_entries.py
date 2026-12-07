@@ -124,9 +124,10 @@ def am_shares(data: Data, yr_cal: int) -> Entries:
     An option's dvar holds its own land uses in the order of `data.AG_MAN_LU_DESC[option]`,
     or every ag land use (then its columns are read at those land uses)."""
     parts = []
+    ag_man_dvars = data.ag_man_dvars[yr_cal]                                  # read once: every read of a SparseYears builds the year's dense arrays
     for am_idx, (option, lu_names) in enumerate(data.AG_MAN_LU_DESC.items()):
         lu_codes = np.array([data.DESC2AGLU[lu] for lu in lu_names])
-        dvar = data.ag_man_dvars[yr_cal][option]                              # (lm, cell, the option's columns)
+        dvar = ag_man_dvars[option]                                           # (lm, cell, the option's columns)
         if dvar.shape[-1] != len(lu_names):                                   # every ag land use: the option's columns
             dvar = dvar[:, :, lu_codes]
         lm, cell, column = np.nonzero(dvar)
@@ -181,6 +182,21 @@ def existing_capacity(data: Data, yr_cal: int) -> Entries:
 
 # ── Operations on entries ────────────────────────────────────────────────────
 
+def at_am_shares(data: Data, shares: Entries, matrices: dict) -> np.ndarray:
+    """Each ag-management share's coefficient, float32, read from {option: (lm, cell, the option's land uses in
+    data.AG_MAN_LU_DESC order)}, the layout of the economics modules' ag-management matrices; 0 for an option not in
+    `matrices`."""
+    coefficient = np.zeros(shares.cell.size, np.float32)
+    for am_idx, option in enumerate(shares.labels['am']):
+        if option not in matrices:
+            continue
+        column_of_lu = np.full(data.N_AG_LUS, -1)
+        column_of_lu[[data.DESC2AGLU[lu] for lu in data.AG_MAN_LU_DESC[option]]] = np.arange(len(data.AG_MAN_LU_DESC[option]))
+        on = shares.codes['am'] == am_idx
+        coefficient[on] = matrices[option][shares.codes['lm'][on], shares.cell[on], column_of_lu[shares.codes['lu'][on]]]
+    return coefficient
+
+
 def nonzero(entries: Entries) -> Entries:
     """The entries whose value is not 0."""
     on = entries.value != 0
@@ -188,6 +204,29 @@ def nonzero(entries: Entries) -> Entries:
         codes={dim: code[on] for dim, code in entries.codes.items()},
         cell=entries.cell[on],
         value=entries.value[on],
+    )
+
+
+def cell_index(entries: Entries, n_cells: int) -> tuple:
+    """The entries ordered by cell, for at_cells: (order, starts), order the positions of the entries sorted by cell,
+    starts[c] : starts[c + 1] the sorted positions of cell c's entries."""
+    order = np.argsort(entries.cell, kind='stable')
+    starts = np.searchsorted(entries.cell[order], np.arange(n_cells + 1))
+    return order, starts
+
+
+def at_cells(entries: Entries, index: tuple, cells: np.ndarray) -> Entries:
+    """The entries in `cells` (each cell once), from cell_index(entries): an item's few cells read without a pass over
+    every entry."""
+    order, starts = index
+    counts = starts[cells + 1] - starts[cells]
+    first = np.repeat(starts[cells], counts)
+    within = np.arange(counts.sum()) - np.repeat(np.cumsum(counts) - counts, counts)
+    picked = order[first + within]
+    return entries._replace(
+        codes={dim: code[picked] for dim, code in entries.codes.items()},
+        cell=entries.cell[picked],
+        value=entries.value[picked],
     )
 
 
@@ -339,10 +378,17 @@ def region_table(
     all_dims: list,
     levels: dict | None = None,
     australia: bool = True,
+    zero_rows: bool = True,
 ) -> pd.DataFrame:
     """The rows of a region CSV: Σ value per (region, dims) for every region level, with an 'ALL' row over each dim
     of `all_dims` (and every combination of them), the AUSTRALIA rows first in each level when `australia`; a row is
     kept when Value != 0. AUSTRALIA sums the region rows. Columns: the dims, Year, region, Value, region_level.
+
+    zero_rows: a level with no row (the base year: no transition, no non-ag; a year without a flow) gets two zero
+    rows, at AUSTRALIA (water: its first region): every dim of `all_dims` 'ALL' and the others at their first label,
+    and every dim at its first label. The report's readers need a row to group and pivot (the dense writers wrote such
+    rows). False for a table built per item (GBF3 / GBF4 batches, GBF8 items): an item without a score has no row, the
+    CSV holding every item has the others', and zero rows would put a zero layer per item into the map files.
 
     levels: {level name: each cell's region name}; not given, the two levels of REGION_LEVELS (state, NRM) that every
     table but water's carries (water's tables are per watershed region, or per NRM, and have no AUSTRALIA rows).
@@ -381,6 +427,18 @@ def region_table(
             .query('Value != 0')
         )
         columns = dims + ['Year', 'region', 'Value', 'region_level']
+        if region_rows.empty and zero_rows:
+            zero = pd.DataFrame([
+                {dim: 'ALL' if dim in all_dims else entries.labels[dim][0] for dim in dims},
+                {dim: entries.labels[dim][0] for dim in dims},
+            ]).assign(
+                Year=yr_cal,
+                region='AUSTRALIA' if australia else region_names[0],
+                Value=0.0,
+                region_level=level,
+            )
+            frames.append(zero[columns])
+            continue
         if australia:
             frames.append(australia_rows[columns])
         frames.append(region_rows[columns])
