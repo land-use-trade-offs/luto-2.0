@@ -115,8 +115,6 @@ MAX_CELL_MAGNITUDE = {
     'biodiversity_GBF4_SNES':   {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
     'biodiversity_GBF4_ECNES':  {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
     'biodiversity_GBF8':        {'ag': [], 'non_ag': [], 'am': []},
-    'renewable_energy':         [],
-    'renewable_existing_dvar':  [],
     'transition_area':          {'ag2ag': [], 'ag2non_ag': []},
 }
 
@@ -1433,81 +1431,69 @@ def write_economics(data: Data, yr_cal: int, path: str | Path) -> str:
 
 # ── Renewable energy ────────────────────────────────────────────────────────────────
 
-def write_renewable_production(data: Data, yr_cal, path):
-    """No annualisation needed: `get_quantity_renewable()` and `get_exist_renewable_capacity()`
-    both return MWh/year (the `x 8760 hours` factor is baked in), independent of the gap
-    to the previous simulated year — dividing by `gap` would double-annualise it."""
+def write_renewable_production(data: Data, yr_cal: int, path: str | Path) -> str:
+    """The electricity (MWh a year) of every renewable option: the region table (renewable_energy_with_existing.csv:
+    both region levels and AUSTRALIA, 'ALL' over am / lm / lu), the targets (renewable_energy_targets.csv), the map
+    layers (xr_renewable_energy.nc: the layers with an AUSTRALIA row, sorted) and the existing installations' share of
+    each cell (xr_renewable_existing_dvar.nc).
 
+    A cell's electricity is the option's share x the cell's yield at a full share (get_quantity_renewable), and the
+    existing installations' at lu 'Existing Capacity', all of it lm 'dry' (get_exist_renewable_capacity). Not
+    annualised: both are MWh a year already (the x 8760 hours is in them)."""
+    path = Path(path)
     yr_idx = yr_cal - data.YR_CAL_BASE
-    re_types = list(settings.RENEWABLES_OPTIONS.keys())
+    re_types = list(settings.RENEWABLES_OPTIONS)
+    lu_labels = [*data.AGRICULTURAL_LANDUSES, entries.EXISTING_CAPACITY]
 
-    # Get decision variable for renewable energy land-use
-    am_dvar_mrj_base = chunk_unify_size(tools.am_mrj_to_xr(data, data.ag_man_dvars[yr_cal])
-        ).assign_coords({
-            'region_state': ('cell', data.REGION_STATE_NAME),
-            'region_NRM':   ('cell', data.REGION_NRM_NAME),
-        })
+    # ── Electricity entries: each enabled option's new installations, then its existing ones ──
+    am = entries.am_shares(data, yr_cal)
+    parts = [(np.zeros(0, np.int64),) * 4 + (np.zeros(0, np.float32),)]         # (am, lm, lu, cell, MWh); none when renewables are off
+    for option in [option for option in re_types if settings.RENEWABLES_OPTIONS[option]]:
+        on = am.codes['am'] == data.AG_MAN_DESC.index(option)
+        yield_r = ag_quantity.get_quantity_renewable(data, option, yr_idx)                     # MWh/cell at a full share
+        parts.append((
+            np.full(on.sum(), re_types.index(option)),
+            am.codes['lm'][on],
+            am.codes['lu'][on],
+            am.cell[on],
+            am.value[on] * yield_r[am.cell[on]],
+        ))
 
-    am_dvar_mrj = xr.concat(
-        [
-            am_dvar_mrj_base.sel(am=re_type) if settings.RENEWABLES_OPTIONS[re_type]
-            else xr.zeros_like(am_dvar_mrj_base.isel(am=0)).assign_coords(am=re_type)
-            for re_type in re_types
-        ],
-        dim='am',
+        existing_r = ag_quantity.get_exist_renewable_capacity(data, option, yr_cal).values      # MWh/cell
+        existing_cells = np.nonzero(existing_r)[0]
+        parts.append((
+            np.full(existing_cells.size, re_types.index(option)),
+            np.full(existing_cells.size, data.LANDMANS.index('dry')),
+            np.full(existing_cells.size, lu_labels.index(entries.EXISTING_CAPACITY)),
+            existing_cells,
+            existing_r[existing_cells].astype(np.float32),
+        ))
+    am_code, lm, lu, cell, value = (np.concatenate(field) for field in zip(*parts))
+    electricity = entries.Entries(
+        labels={
+            'am': re_types,
+            'lm': data.LANDMANS,
+            'lu': lu_labels,
+        },
+        codes={
+            'am': am_code,
+            'lm': lm,
+            'lu': lu,
+        },
+        cell=cell,
+        value=value,
     )
 
-    # Get potential renewable energy production (MWh) for each renewable type — zeros if disabled
-    renewable_potentials = xr.DataArray(
-        [
-            ag_quantity.get_quantity_renewable(data, re_type, yr_idx) if settings.RENEWABLES_OPTIONS[re_type]
-            else np.zeros(data.NCELLS, dtype=np.float32)
-            for re_type in re_types
-        ],
-        dims=['am', 'cell'],
-        coords={'am': re_types, 'cell': range(data.NCELLS)},
-    )
-    
-    
-    # Get renewable energy by dvar * potential
-    renewable_energy = am_dvar_mrj * renewable_potentials
-
-    # ── Inject existing capacity as lu='Existing Capacity' before add_all ────
-    # Per-cell MWh already available from get_exist_renewable_capacity.
-    # Follows the same injection pattern as write_dvar_area and write_economics:
-    # lm='dry' carries real values, lm='irr' is zeros (avoids double-counting),
-    # and add_all then handles lm='ALL' and lu='ALL' for free.
-    if any(settings.RENEWABLES_OPTIONS.values()):
-        solar_exist_mwh_r = ag_quantity.get_exist_renewable_capacity(data, 'Utility Solar PV', yr_cal)
-        wind_exist_mwh_r  = ag_quantity.get_exist_renewable_capacity(data, 'Onshore Wind',     yr_cal)
-
-        exist_re_dry = xr.DataArray(
-            np.stack([solar_exist_mwh_r.values, wind_exist_mwh_r.values], axis=0),
-            dims=['am', 'cell'],
-            coords={
-                'am':          re_types,
-                'cell':        range(data.NCELLS),
-                'region_state': ('cell', data.REGION_STATE_NAME),
-                'region_NRM':  ('cell', data.REGION_NRM_NAME),
-            },
-        ).expand_dims(lm=['dry'], lu=['Existing Capacity'])
-
-        exist_re_irr  = xr.zeros_like(exist_re_dry).assign_coords(lm=['irr'])
-        exist_re_full = xr.concat([exist_re_dry, exist_re_irr], dim='lm')
-        renewable_energy = xr.concat([renewable_energy, exist_re_full], dim='lu')
-
-    renewable_energy = add_all(renewable_energy, ['am', 'lu', 'lm'])
-
-    # Regionally aggregate renewable energy for reporting — both state and NRM levels
-    renewable_energy_df, renewable_energy_df_AUS = to_region_and_aus_df(
-        renewable_energy, ['am', 'lm', 'lu'], yr_cal,
-        region_levels=['region_state', 'region_NRM'],
+    # ── Table ──
+    table = entries.region_table(electricity, data, yr_cal, all_dims=['am', 'lm', 'lu'])
+    (
+        table
+        .rename(columns={'Value': 'Value (MWh)'})
+        .replace({'dry': 'Dryland', 'irr': 'Irrigated'})
+        .to_csv(path / f'renewable_energy_with_existing_{yr_cal}.csv', index=False)
     )
 
-    rename_map_re = {'Value': 'Value (MWh)'}
-    save_csv(renewable_energy_df, rename_map_re, Path(path) / f'renewable_energy_with_existing_{yr_cal}.csv')
-    
-    # Save renewable targets (empty when renewables are off)
+    # ── Targets (empty when renewables are off) ──
     if any(settings.RENEWABLES_OPTIONS.values()):
         re_targets = (
             data.RENEWABLE_TARGETS
@@ -1521,38 +1507,28 @@ def write_renewable_production(data: Data, yr_cal, path):
         re_targets = re_targets.sort_values(['region', 'tech']).rename(columns={'tech': 'am'}).assign(lm='ALL')
     else:
         re_targets = pd.DataFrame(columns=['am', 'region', 'Year', 'Value (MWh)', 'lm'])
-    re_targets.to_csv(Path(path) / f'renewable_energy_targets_{yr_cal}.csv', index=False)
+    re_targets.to_csv(path / f'renewable_energy_targets_{yr_cal}.csv', index=False)
 
-    # Stack and save to netcdf for later use in report (e.g., for setting colorbar limits)
-    valid_layers = pd.MultiIndex.from_frame(renewable_energy_df_AUS[['am', 'lm', 'lu']]).sort_values()
-    renewable_energy_stack = renewable_energy.stack(layer=['am', 'lm', 'lu']).sel(layer=valid_layers).drop_vars(['region_state', 'region_NRM'], errors='ignore').compute()
-    save2nc(renewable_energy_stack, Path(path) / f'xr_renewable_energy_{yr_cal}.nc')
-
-    magnitudes = {'renewable_energy': get_mag(renewable_energy_stack)}
-
-    # ── Existing dvar fraction spatial layer ──────────────────────────────────
-    # Build a (am, lm, lu, cell) DataArray representing the fraction of each cell
-    # already occupied by real-world existing renewable installations.
-    # lm='ALL' and lu='Existing Capacity' since the fraction is not lm/lu specific.
-    solar_exist_r = ag_quantity.get_existing_renewable_dvar_fraction(data, 'Utility Solar PV', yr_cal)
-    wind_exist_r  = ag_quantity.get_existing_renewable_dvar_fraction(data, 'Onshore Wind',     yr_cal)
-
-    # Only the 'am' dimension is needed: in the Vue report the existing layer is shown
-    # unconditionally whenever the user selects a renewable AM type, independent of lm/lu.
-    exist_dvar = xr.DataArray(
-        np.stack([solar_exist_r, wind_exist_r], axis=0),
-        dims=['am', 'cell'],
-        coords={'am': re_types, 'cell': range(data.NCELLS)},
+    # ── Layers: those with an AUSTRALIA row ──
+    valid = entries.australia_layers(table, ['am', 'lm', 'lu'])
+    save_layers(
+        valid,
+        entries.layers(electricity, valid, data.NCELLS),
+        data.NCELLS,
+        path / f'xr_renewable_energy_{yr_cal}.nc',
     )
-    exist_dvar = add_all(exist_dvar, ['am'])   # prepend ALL (sum of solar + wind fractions)
 
-    # Stack am into layer MultiIndex so save2nc / get_map2json can handle it
-    # consistently with other NetCDF layers (cfxr encode/decode pattern).
-    exist_dvar_stack = exist_dvar.stack(layer=['am'])
-    save2nc(exist_dvar_stack, Path(path) / f'xr_renewable_existing_dvar_{yr_cal}.nc')
+    # ── The existing installations' share of each cell, per option and their sum ('ALL'): the report shows it under
+    #    every renewable option, whatever lm / lu is selected ──
+    existing_share = [ag_quantity.get_existing_renewable_dvar_fraction(data, option, yr_cal) for option in re_types]
+    save_layers(
+        pd.MultiIndex.from_tuples([('ALL',), *[(option,) for option in re_types]], names=['am']),
+        [sum(existing_share), *existing_share],
+        data.NCELLS,
+        path / f'xr_renewable_existing_dvar_{yr_cal}.nc',
+    )
 
-    magnitudes['renewable_existing_dvar'] = get_mag(exist_dvar_stack)
-    return (f"Renewable energy written for year {yr_cal}", magnitudes)
+    return f"Renewable energy written for year {yr_cal}"
 
 
 

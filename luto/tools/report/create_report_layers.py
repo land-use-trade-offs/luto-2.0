@@ -1246,8 +1246,7 @@ def save_report_layer(raw_data_dir: str):
     files_renewable = files.query('base_name == "xr_renewable_energy"')
 
     if not files_renewable.empty:
-        re_magnitudes = cell_magnitudes.get('renewable_energy', [0.0, 0.0])
-        re_min_max = (min(re_magnitudes), max(re_magnitudes))
+        re_min_max = value_range(files_renewable)
 
         get_map2json(files_renewable, None, re_min_max, f'{SAVE_DIR}/map_layers/map_renewable_energy_Am.js')
         print('│   ├── Renewable Energy Am layer saved.')
@@ -1255,8 +1254,7 @@ def save_report_layer(raw_data_dir: str):
     files_renewable_exist = files.query('base_name == "xr_renewable_existing_dvar"')
 
     if not files_renewable_exist.empty:
-        exist_magnitudes = cell_magnitudes.get('renewable_existing_dvar', [0.0, 1.0])
-        exist_min_max = (min(exist_magnitudes), max(exist_magnitudes))
+        exist_min_max = value_range(files_renewable_exist)
 
         get_map2json(files_renewable_exist, None, exist_min_max, f'{SAVE_DIR}/map_layers/map_renewable_existing_dvar_Am.js')
         print('│   ├── Renewable Existing Dvar Am layer saved.')
