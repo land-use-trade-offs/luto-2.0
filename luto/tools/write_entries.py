@@ -282,18 +282,30 @@ def dominant(entries: Entries, dim: str, n_cells: int) -> np.ndarray:
 
 # ── Tables ───────────────────────────────────────────────────────────────────
 
-def region_table(entries: Entries, data: Data, yr_cal: int, all_dims: list) -> pd.DataFrame:
-    """The rows of a region CSV: Σ value per (region, dims) for both region levels, with an 'ALL' row over each dim
-    of `all_dims` (and every combination of them), the AUSTRALIA rows first in each level; a row is kept when
-    Value != 0. AUSTRALIA sums the region rows. Columns: the dims, Year, region, Value, region_level.
+def region_table(
+    entries: Entries,
+    data: Data,
+    yr_cal: int,
+    all_dims: list,
+    levels: dict | None = None,
+    australia: bool = True,
+) -> pd.DataFrame:
+    """The rows of a region CSV: Σ value per (region, dims) for every region level, with an 'ALL' row over each dim
+    of `all_dims` (and every combination of them), the AUSTRALIA rows first in each level when `australia`; a row is
+    kept when Value != 0. AUSTRALIA sums the region rows. Columns: the dims, Year, region, Value, region_level.
+
+    levels: {level name: each cell's region name}; not given, the two levels of REGION_LEVELS (state, NRM) that every
+    table but water's carries (water's tables are per watershed region, or per NRM, and have no AUSTRALIA rows).
 
     No groupby: every cell gets its region's id (pd.factorize of the cells' region names, sorted), each entry reads
     the id at its cell, and one bincount sums every (region, dims) at once."""
     dims = list(entries.labels)
     sizes = [len(entries.labels[dim]) for dim in dims]
     frames = []
-    for level, attribute in REGION_LEVELS.items():
-        region_of_cell, region_names = pd.factorize(np.asarray(getattr(data, attribute)), sort=True)   # each cell's region id
+    if levels is None:
+        levels = {level: getattr(data, attribute) for level, attribute in REGION_LEVELS.items()}
+    for level, region_name_of_cell in levels.items():
+        region_of_cell, region_names = pd.factorize(np.asarray(region_name_of_cell), sort=True)        # each cell's region id
         key = np.ravel_multi_index([region_of_cell[entries.cell]] + [entries.codes[dim] for dim in dims], [len(region_names)] + sizes)
         total = np.bincount(key, weights=entries.value, minlength=len(region_names) * int(np.prod(sizes)))
         total = total.reshape([len(region_names)] + sizes)
@@ -311,7 +323,7 @@ def region_table(entries: Entries, data: Data, yr_cal: int, all_dims: list) -> p
             .query('Value != 0')
             .assign(region_level=level)
         )
-        australia = (
+        australia_rows = (
             region_rows
             .groupby(dims + ['Year'])['Value'].sum()
             .reset_index()
@@ -319,10 +331,9 @@ def region_table(entries: Entries, data: Data, yr_cal: int, all_dims: list) -> p
             .query('Value != 0')
         )
         columns = dims + ['Year', 'region', 'Value', 'region_level']
-        frames += [
-            australia[columns],
-            region_rows[columns],
-        ]
+        if australia:
+            frames.append(australia_rows[columns])
+        frames.append(region_rows[columns])
     return pd.concat(frames, ignore_index=True)
 
 

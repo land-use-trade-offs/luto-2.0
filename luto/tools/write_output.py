@@ -120,7 +120,6 @@ MAX_CELL_MAGNITUDE = {
     'Economics_am':             {'am_revenue': [], 'am_cost': [], 'am_profit': []},
     'Economics_non_ag':         {'non_ag_revenue': [], 'non_ag_cost': [], 'nonag2nonag_cost': [], 'ag2nonag_cost': [], 'non_ag_profit': []},
     'Economics_sum':            {'sum_profit': []},
-    'water_yield':              {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
     'renewable_energy':         [],
     'renewable_existing_dvar':  [],
     'transition_area':          {'ag2ag': [], 'ag2non_ag': []},
@@ -2827,306 +2826,187 @@ def write_ghg(data: Data, yr_cal: int, path: str | Path) -> str:
 
 # ── Water ────────────────────────────────────────────────────────────────────
 
-def write_water(data: Data, yr_cal, path):
-    """No annualisation needed: `get_water_net_yield_matrices()` and the non-ag/ag-man
-    water matrices are already annual yield rates (ML/year) for `yr_cal`, independent
-    of the gap to the previous simulated year — dividing by `gap` would double-annualise.
+def write_water(data: Data, yr_cal: int, path: str | Path) -> str:
+    """The year's water yield (ML a year) per watershed region and per NRM region, as map layers, and the watershed
+    accounting against the limits. No annualisation: the water matrices are annual yields for `yr_cal`, independent
+    of the gap to the previous simulated year. Written whether WATER_LIMITS is on or off.
 
-    Water yield is written to disk no matter if `WATER_LIMITS` is on or off. """
-
+    Net yield = runoff - use. Runoff is what the land cover yields (the non-ag matrix built on the ag runoff: a non-ag
+    land use that keeps livestock carries their drinking water as use); use is the rest, irrigation and livestock
+    drinking water. An ag-management option changes the water its land use requires and no runoff, so its net yield
+    is all (negative) use."""
+    path = Path(path)
     yr_idx = yr_cal - data.YR_CAL_BASE
-    region2code = {v: k for k, v in data.WATER_REGION_NAMES.items()}
 
-    # Get the decision variables
-    ag_dvar_mrj = chunk_unify_size(tools.ag_mrj_to_xr(data, data.ag_dvars[yr_cal])
-        ).assign_coords(region_water=('cell', data.WATER_REGION_ID.values), region_NRM=('cell', data.REGION_NRM_NAME))
-    non_ag_dvar_rj = chunk_unify_size(tools.non_ag_rk_to_xr(data, data.non_ag_dvars[yr_cal])
-        ).assign_coords(region_water=('cell', data.WATER_REGION_ID.values), region_NRM=('cell', data.REGION_NRM_NAME))
-    am_dvar_mrj = chunk_unify_size(tools.am_mrj_to_xr(data, data.ag_man_dvars[yr_cal])
-        ).assign_coords(region_water=('cell', data.WATER_REGION_ID.values), region_NRM=('cell', data.REGION_NRM_NAME))
-        
-    # Get water target and domestic use
-    w_limit_inside_luto = xr.DataArray(
-        np.array(list(data.WATER_YIELD_TARGETS.values()), dtype=np.float32),
-        dims=['region_water'],
-        coords={'region_water': list(data.WATER_YIELD_TARGETS.keys())}
-    )
-    domestic_water_use = xr.DataArray(
-        np.array(list(data.WATER_USE_DOMESTIC.values()), dtype=np.float32),
-        dims=['region_water'],
-        coords={'region_water': list(data.WATER_USE_DOMESTIC.keys())}
-    )
-
-    # ==================== Get Water Yield without CCI ====================
-
-    # Get water yield matrix
+    # ── The water matrices: with climate change impact, or with the historical yields ──
     if settings.WATER_CLIMATE_CHANGE_IMPACT == 'on':
-        ag_w_mrj = tools.ag_mrj_to_xr(
-            data,
-            ag_water.get_water_net_yield_matrices(data, yr_idx)
-        )
-        non_ag_w_rk = tools.non_ag_rk_to_xr(
-            data,
-            non_ag_water.get_w_net_yield_matrix(data, ag_w_mrj.values, yr_idx)
-        )
-        ag_man_w_mrj = tools.am_mrj_to_xr(  # Ag-man water yield only related to water requirement, that not affected by climate change
-            data,
-            ag_water.get_agricultural_management_water_matrices(data, yr_idx)
-        )
-        ag_runoff_mrj = ag_water.get_wyield_matrices(data, yr_idx)
-        non_ag_runoff_rk = non_ag_water.get_w_net_yield_matrix(data, ag_runoff_mrj, yr_idx)
+        history = ()
     elif settings.WATER_CLIMATE_CHANGE_IMPACT == 'off':
-        ag_w_mrj = tools.ag_mrj_to_xr(
-            data,
-            ag_water.get_water_net_yield_matrices(data, yr_idx, data.WATER_YIELD_HIST_DR, data.WATER_YIELD_HIST_SR)
-        )
-        non_ag_w_rk = tools.non_ag_rk_to_xr(
-            data,
-            non_ag_water.get_w_net_yield_matrix(data, ag_w_mrj.values, yr_idx, data.WATER_YIELD_HIST_DR, data.WATER_YIELD_HIST_SR)
-        )
-        ag_man_w_mrj = tools.am_mrj_to_xr(  # Ag-man water yield only related to water requirement, that not affected by climate change
-            data,
-            ag_water.get_agricultural_management_water_matrices(data, yr_idx)
-        )
-        ag_runoff_mrj = ag_water.get_wyield_matrices(data, yr_idx, data.WATER_YIELD_HIST_DR, data.WATER_YIELD_HIST_SR)
-        non_ag_runoff_rk = non_ag_water.get_w_net_yield_matrix(data, ag_runoff_mrj, yr_idx, data.WATER_YIELD_HIST_DR, data.WATER_YIELD_HIST_SR)
+        history = (data.WATER_YIELD_HIST_DR, data.WATER_YIELD_HIST_SR)
     else:
         raise ValueError("Invalid setting for WATER_CLIMATE_CHANGE_IMPACT, only 'on' or 'off' allowed.")
+    ag_net_yield_mrj = ag_water.get_water_net_yield_matrices(data, yr_idx, *history)
+    ag_runoff_mrj = ag_water.get_wyield_matrices(data, yr_idx, *history)
 
-    # Calculate water net yield inside LUTO study region
-    xr_ag_wny = ag_dvar_mrj * ag_w_mrj
-    xr_non_ag_wny = non_ag_dvar_rj * non_ag_w_rk
-    xr_am_wny = ag_man_w_mrj * am_dvar_mrj
+    non_ag_net_yield_rk = non_ag_water.get_w_net_yield_matrix(data, ag_net_yield_mrj, yr_idx, *history)
+    non_ag_runoff_rk = non_ag_water.get_w_net_yield_matrix(data, ag_runoff_mrj, yr_idx, *history)
 
-    xr_ag_wny     = add_all(xr_ag_wny,     ['lm', 'lu'])
-    xr_non_ag_wny = add_all(xr_non_ag_wny, ['lu'])
-    xr_am_wny     = add_all(xr_am_wny,     ['lm', 'lu', 'am'])
+    am_net_yield = ag_water.get_agricultural_management_water_matrices(data, yr_idx)  # {option: (lm, cell, its land uses)}; no climate change: water requirement only
 
-    # Net yield = runoff - use. Runoff is what the land cover yields (the non-ag matrix built on the ag
-    # runoff: a non-ag land use that keeps livestock carries their drinking water as use); use is the
-    # rest, irrigation and livestock drinking water. An ag-management option changes the water its land
-    # use requires and no runoff, so its net yield is all (negative) use.
-    xr_ag_runoff     = add_all(ag_dvar_mrj * tools.ag_mrj_to_xr(data, ag_runoff_mrj), ['lm', 'lu'])
-    xr_non_ag_runoff = add_all(non_ag_dvar_rj * tools.non_ag_rk_to_xr(data, non_ag_runoff_rk), ['lu'])
-    xr_am_runoff     = xr.zeros_like(xr_am_wny)
+    # ── Each share x its matrix at (lm, cell, lu) ──
+    ag = entries.ag_shares(data, yr_cal)
+    ag_net_yield = ag._replace(value=ag.value * ag_net_yield_mrj[ag.codes['lm'], ag.cell, ag.codes['lu']])
+    ag_runoff = ag._replace(value=ag.value * ag_runoff_mrj[ag.codes['lm'], ag.cell, ag.codes['lu']])
 
-    ag_parts = xr.Dataset({
-        'Water Net Yield (ML)': xr_ag_wny,
-        'Water Runoff (ML)': xr_ag_runoff,
-        'Water Use (ML)': xr_ag_runoff - xr_ag_wny,
-    })
-    non_ag_parts = xr.Dataset({
-        'Water Net Yield (ML)': xr_non_ag_wny,
-        'Water Runoff (ML)': xr_non_ag_runoff,
-        'Water Use (ML)': xr_non_ag_runoff - xr_non_ag_wny,
-    })
-    am_parts = xr.Dataset({
-        'Water Net Yield (ML)': xr_am_wny,
-        'Water Runoff (ML)': xr_am_runoff,
-        'Water Use (ML)': xr_am_runoff - xr_am_wny,
-    })
+    non_ag = entries.non_ag_shares(data, yr_cal)
+    non_ag_net_yield = non_ag._replace(value=(non_ag.value * non_ag_net_yield_rk[non_ag.cell, non_ag.codes['lu']]).astype(np.float32))
+    non_ag_runoff = non_ag._replace(value=(non_ag.value * non_ag_runoff_rk[non_ag.cell, non_ag.codes['lu']]).astype(np.float32))
 
-    ag_wny = ag_parts.groupby('region_water'
-        ).sum(['cell']
-        ).to_dataframe(
-        ).reset_index(
-        ).assign(Type='Agricultural Land-use'
-        ).infer_objects(copy=False
-        ).replace({'region_water': data.WATER_REGION_NAMES})
-    non_ag_wny = non_ag_parts.groupby('region_water'
-        ).sum(['cell']
-        ).to_dataframe(
-        ).reset_index(
-        ).assign(Type='Non-Agricultural Land-use', lm='dry'
-        ).infer_objects(copy=False
-        ).replace({'region_water': data.WATER_REGION_NAMES})
-    am_wny = am_parts.groupby('region_water'
-        ).sum(['cell']
-        ).to_dataframe(
-        ).reset_index(
-        ).assign(Type='Agricultural Management'
-        ).infer_objects(copy=False
-        ).replace({'region_water': data.WATER_REGION_NAMES})
-    wny_inside_luto = pd.concat([ag_wny, non_ag_wny, am_wny], ignore_index=True
-        ).assign(Year=yr_cal
-        ).rename(columns={
-            'region_water': 'Region',
-            'lu':'Landuse',
-            'am':'Agricultural Management',
-            'lm':'Water Supply'}
-        ).infer_objects(copy=False
-        ).replace({'dry':'Dryland', 'irr':'Irrigated'}
-        ).dropna(axis=0, how='all')
+    am = entries.am_shares(data, yr_cal)
+    am_coefficient = np.zeros(am.cell.size, np.float32)
+    for am_idx, option in enumerate(data.AG_MAN_DESC):
+        column_of_lu = np.full(data.N_AG_LUS, -1)
+        column_of_lu[[data.DESC2AGLU[lu] for lu in data.AG_MAN_LU_DESC[option]]] = np.arange(len(data.AG_MAN_LU_DESC[option]))
+        on = am.codes['am'] == am_idx
+        am_coefficient[on] = am_net_yield[option][am.codes['lm'][on], am.cell[on], column_of_lu[am.codes['lu'][on]]]
+    am_net_yield = am._replace(value=am.value * am_coefficient)
 
-    wny_inside_luto.to_csv(Path(path) / f'water_yield_separate_watershed_{yr_cal}.csv', index=False)
+    # ── The tables, per watershed region and per NRM region: no AUSTRALIA rows (the report sums them) ──
+    water_region_name = np.empty(max(data.WATER_REGION_NAMES) + 1, dtype=object)
+    water_region_name[list(data.WATER_REGION_NAMES)] = list(data.WATER_REGION_NAMES.values())
+    region_levels = {
+        'Region': water_region_name[data.WATER_REGION_ID.values],          # each cell's watershed region name
+        'region_NRM': data.REGION_NRM_NAME,
+    }
+    parts = ['Water Net Yield (ML)', 'Water Runoff (ML)']
 
+    def water_rows(net_yield, runoff, all_dims, level):
+        """Σ net yield and runoff per (region, dims) of one level, with the 'ALL' rows of `all_dims`; use = runoff -
+        net yield. A row is kept when its net yield or runoff is not 0. `runoff` is None where the land holds none
+        (ag-management)."""
+        by_part = entries.concat(*(
+            entries.Entries(
+                labels={'part': parts, **part.labels},
+                codes={'part': np.full(part.cell.size, part_idx), **part.codes},
+                cell=part.cell,
+                value=part.value,
+            )
+            for part_idx, part in enumerate([net_yield, runoff])
+            if part is not None
+        ))
+        table = entries.region_table(
+            by_part,
+            data,
+            yr_cal,
+            all_dims=all_dims,
+            levels={level: region_levels[level]},
+            australia=False,
+        )
+        rows = (
+            table
+            .set_index(['region', *net_yield.labels, 'Year', 'part'])['Value']
+            .unstack('part', fill_value=0)
+            .reindex(columns=parts, fill_value=0)
+            .reset_index()
+            .rename(columns={'region': level})
+        )
+        rows['Water Use (ML)'] = rows['Water Runoff (ML)'] - rows['Water Net Yield (ML)']
+        return rows
 
-    # ==================== Get Water Yield outside LUTO Study Region ====================
-    wny_outside_luto_study_area = (
-        data.WATER_OUTSIDE_LUTO_BY_CCI.sel(year=data.YR_CAL_BASE, region_id=list(data.WATER_REGION_INDEX_R.keys()), drop=True)
-        .astype(np.float32)
-        .rename(region_id='region_water')
-    )
+    for level, file_name in [('Region', 'water_yield_separate_watershed'), ('region_NRM', 'water_yield_separate_NRM')]:
+        (
+            pd.concat(
+                [
+                    water_rows(ag_net_yield, ag_runoff, ['lm', 'lu'], level).assign(Type='Agricultural Land-use'),
+                    water_rows(non_ag_net_yield, non_ag_runoff, ['lu'], level).assign(Type='Non-Agricultural Land-use', lm='dry'),
+                    water_rows(am_net_yield, None, ['am', 'lm', 'lu'], level).assign(Type='Agricultural Management'),
+                ],
+                ignore_index=True,
+            )
+            .rename(columns={'lu': 'Landuse', 'am': 'Agricultural Management', 'lm': 'Water Supply'})
+            .replace({'dry': 'Dryland', 'irr': 'Irrigated'})
+            [[level, 'Water Supply', 'Landuse', *parts, 'Water Use (ML)', 'Type', 'Agricultural Management', 'Year']]
+            .to_csv(path / f'{file_name}_{yr_cal}.csv', index=False)
+        )
 
-
-    # ==================== Get Water Yield Change (delta) under CCI ====================
-
-    # Get CCI matrix
+    # ── The watershed accounting: inside LUTO (the net yield of every share), outside it, the climate change impact,
+    #    domestic use, and the limit, per watershed region (in data.WATER_REGION_INDEX_R order) ──
+    region_codes = list(data.WATER_REGION_INDEX_R)
+    region_of_cell = data.WATER_REGION_ID.values
+    inside_luto = sum(
+        np.bincount(region_of_cell[part.cell], weights=part.value, minlength=max(region_codes) + 1)
+        for part in (ag_net_yield, non_ag_net_yield, am_net_yield)
+    )[region_codes]
+    outside_luto = data.WATER_OUTSIDE_LUTO_BY_CCI.sel(year=data.YR_CAL_BASE, region_id=region_codes).values.astype(np.float32)
     if settings.WATER_CLIMATE_CHANGE_IMPACT == 'on':
-        ag_w_mrj_base = tools.ag_mrj_to_xr(data, ag_water.get_water_net_yield_matrices(data, 0))
-        ag_w_mrj_base = add_all(ag_w_mrj_base, ['lm'])
-        wny_outside_luto_study_area_base = data.WATER_OUTSIDE_LUTO_BY_CCI.sel(year=data.YR_CAL_BASE, region_id=list(data.WATER_REGION_INDEX_R.keys()), drop=True).rename(region_id='region_water')
-    elif settings.WATER_CLIMATE_CHANGE_IMPACT == 'off':
-        ag_w_mrj_base = tools.ag_mrj_to_xr(data, ag_water.get_water_net_yield_matrices(data, 0, data.WATER_YIELD_HIST_DR, data.WATER_YIELD_HIST_SR))
-        ag_w_mrj_base = add_all(ag_w_mrj_base, ['lm'])
-        wny_outside_luto_study_area_base = data.WATER_OUTSIDE_LUTO_HIST.sel(region_id=list(data.WATER_REGION_INDEX_R.keys())).rename(region_id='region_water')
-
-    ag_w_mrj_CCI = ag_w_mrj - ag_w_mrj_base
-    wny_outside_luto_study_area_CCI = wny_outside_luto_study_area - wny_outside_luto_study_area_base
-
-
-
-    # Calculate water net yield (delta) under CCI; 
-    #   we use BASE_YEAR (2010) dvar_mrj to calculate CCI, 
-    #   because the CCI calculated with base year (previouse year) 
-    #   dvar_mrj includes wny From-land-use change
-    xr_ag_dvar_BASE = tools.ag_mrj_to_xr(data, data.AG_L_MRJ).assign_coords(region_water=('cell', data.WATER_REGION_ID.values), region_NRM=('cell', data.REGION_NRM_NAME))
-    xr_ag_dvar_BASE = add_all(xr_ag_dvar_BASE, ['lm'])
-
-    xr_ag_wny_CCI = xr_ag_dvar_BASE * ag_w_mrj_CCI
-
-
-    # Get the CCI impact (delta)
-    CCI_impact = (
-        xr_ag_wny_CCI.groupby('region_water').sum(['cell','lm', 'lu']) 
-        + wny_outside_luto_study_area_CCI
+        outside_luto_base = data.WATER_OUTSIDE_LUTO_BY_CCI.sel(year=data.YR_CAL_BASE, region_id=region_codes).values
+    else:
+        outside_luto_base = data.WATER_OUTSIDE_LUTO_HIST.sel(region_id=region_codes).values
+    # The climate change impact is the change in the base year's land (data.AG_L_MRJ), not this year's: a change
+    # computed on this year's land would carry the yield of its land-use changes
+    ag_net_yield_base_mrj = ag_water.get_water_net_yield_matrices(data, 0, *history)
+    lm, cell, lu = np.nonzero(data.AG_L_MRJ)
+    climate_change_impact = np.bincount(
+        region_of_cell[cell],
+        weights=data.AG_L_MRJ[lm, cell, lu] * (ag_net_yield_mrj[lm, cell, lu] - ag_net_yield_base_mrj[lm, cell, lu]),
+        minlength=max(region_codes) + 1,
+    )[region_codes] + (outside_luto - outside_luto_base)
+    domestic_use = np.array([data.WATER_USE_DOMESTIC[code] for code in region_codes], dtype=np.float32)
+    limit_inside_luto = pd.Series(data.WATER_YIELD_TARGETS, dtype=np.float32).reindex(region_codes).values    # NaN: a region without a limit
+    (
+        pd.DataFrame({
+            'Region': [data.WATER_REGION_NAMES[code] for code in region_codes],
+            'Water yield inside LUTO (ML)': inside_luto,
+            'Water yield outside LUTO (ML)': outside_luto,
+            'Climate Change Impact (ML)': climate_change_impact,
+            'Domestic Water Use (ML)': domestic_use,
+            'Water Net Yield (ML)': inside_luto + outside_luto - domestic_use,       # the climate change impact is in both yields
+            'Water Yield Limit (ML)': limit_inside_luto + outside_luto - domestic_use,
+            'Year': yr_cal,
+        })
+        .to_csv(path / f'water_yield_limits_and_public_land_{yr_cal}.csv', index=False)
     )
 
-    # ==================== Organise Water Yield Components ====================
+    # ── The map layers: the net yield of every (dims) that holds a value anywhere ──
+    for net_yield, all_dims, file_name in [
+        (ag_net_yield, ['lm', 'lu'], 'xr_water_yield_ag'),
+        (non_ag_net_yield, ['lu'], 'xr_water_yield_non_ag'),
+        (am_net_yield, ['am', 'lm', 'lu'], 'xr_water_yield_ag_management'),
+    ]:
+        table = entries.region_table(net_yield, data, yr_cal, all_dims=all_dims, levels={'Region': region_levels['Region']}, australia=False)
+        dims = list(net_yield.labels)
+        valid = pd.MultiIndex.from_frame(table[dims].drop_duplicates()).sort_values()
+        if valid.empty:                                                  # nothing holds a value: one empty 'ALL' layer
+            valid = pd.MultiIndex.from_tuples([('ALL',) * len(dims)], names=dims)
+        save_layers(
+            valid,
+            entries.layers(net_yield, valid, data.NCELLS),
+            data.NCELLS,
+            path / f'{file_name}_{yr_cal}.nc',
+        )
 
-    # Water net yield for watershed regions
-    # Leaf rows only: every dimension that carries an "ALL" row must be filtered, or the sum counts twice
-    wny_inside_luto_sum = wny_inside_luto\
-        .query('`Water Supply` != "ALL" and Landuse != "ALL" and `Agricultural Management` != "ALL"')\
-        .groupby('Region')[['Water Net Yield (ML)']]\
-        .sum()
-    wny_inside_luto_sum = xr.DataArray(
-        wny_inside_luto_sum['Water Net Yield (ML)'].values.astype(np.float32),
-        dims=['region_water'],
-        coords={'region_water': [region2code[i] for i in wny_inside_luto_sum.index.values]}
-    )
-    wny_watershed_sum = wny_inside_luto_sum + wny_outside_luto_study_area - domestic_water_use  # CCI delta already include in the wny_inside_luto_sum
-
-    w_limit_region = w_limit_inside_luto + wny_outside_luto_study_area - domestic_water_use     # CCI delta already include in the w_limit_inside_luto
-
-    water_other_records = xr.Dataset(
-            {   
-                'Water yield inside LUTO (ML)': wny_inside_luto_sum,
-                'Water yield outside LUTO (ML)': wny_outside_luto_study_area,
-                'Climate Change Impact (ML)': CCI_impact,
-                'Domestic Water Use (ML)': domestic_water_use,
-                'Water Net Yield (ML)': wny_watershed_sum,
-                'Water Yield Limit (ML)': w_limit_region,
-            },
-        ).to_dataframe(
-        ).reset_index(
-        ).rename(columns={'region_water': 'Region'}
-        ).infer_objects(copy=False
-        ).replace({'Region': data.WATER_REGION_NAMES}
-        ).assign(Year=yr_cal)
-        
-    water_other_records.to_csv(Path(path) / f'water_yield_limits_and_public_land_{yr_cal}.csv', index=False)
-
-    # Water yield for NRM region (use add_all'd arrays so Water Supply="ALL" is included)
-    ag_wny = ag_parts.groupby('region_NRM'
-        ).sum(['cell']
-        ).to_dataframe(
-        ).reset_index(
-        ).assign(Type='Agricultural Land-use'
-        ).infer_objects(copy=False
-        ).replace({'region_NRM': data.WATER_REGION_NAMES})
-    non_ag_wny = non_ag_parts.groupby('region_NRM'
-        ).sum(['cell']
-        ).to_dataframe(
-        ).reset_index(
-        ).assign(Type='Non-Agricultural Land-use', lm='dry'
-        ).infer_objects(copy=False
-        ).replace({'region_NRM': data.WATER_REGION_NAMES})
-    am_wny = am_parts.groupby('region_NRM'
-        ).sum(['cell']
-        ).to_dataframe(
-        ).reset_index(
-        ).assign(Type='Agricultural Management'
-        ).infer_objects(copy=False
-        ).replace({'region_NRM': data.WATER_REGION_NAMES})
-    wny_NRM = pd.concat([ag_wny, non_ag_wny, am_wny], ignore_index=True
-        ).assign(Year=yr_cal
-        ).rename(columns={
-            'region_water': 'Region',
-            'lu':'Landuse',
-            'am':'Agricultural Management',
-            'lm':'Water Supply'}
-        ).infer_objects(copy=False
-        ).replace({'dry':'Dryland', 'irr':'Irrigated'}
-        ).dropna(axis=0, how='all')
-
-    wny_NRM.to_csv(Path(path) / f'water_yield_separate_NRM_{yr_cal}.csv', index=False)
-
-
-    xr_ag_wny_cat = xr_ag_wny.stack(layer=['lm', 'lu']).drop_vars(['region_water', 'region_NRM']).compute()
-    xr_non_ag_wny_cat = xr_non_ag_wny.stack(layer=['lu']).drop_vars(['region_water', 'region_NRM']).compute()
-    xr_am_wny_cat = xr_am_wny.stack(layer=['am', 'lm', 'lu']).drop_vars(['region_water', 'region_NRM']).compute()
-
-    save2nc(xr_ag_wny_cat, Path(path) / f'xr_water_yield_ag_{yr_cal}.nc')
-
-    save2nc(xr_non_ag_wny_cat, Path(path) / f'xr_water_yield_non_ag_{yr_cal}.nc')
-    save2nc(xr_am_wny_cat, Path(path) / f'xr_water_yield_ag_management_{yr_cal}.nc')
-
-    # --- Sum water yield (Ag + Am + NonAg) ---
-    ag_lus = [lu for lu in xr_ag_wny.coords['lu'].values if lu != 'ALL']
-    nonag_lus = [lu for lu in xr_non_ag_wny.coords['lu'].values if lu != 'ALL']
-    am_non_all = [am for am in xr_am_wny.coords['am'].values if am != 'ALL']
-
-    raw_wny_ag = xr_ag_wny.sel(lm=['dry', 'irr'], lu=ag_lus)
-    am_sum_wny = xr_am_wny.sel(am=am_non_all, lm=['dry', 'irr']).sum('am').sel(lu=ag_lus)
-    nonag_as_dry = (
-        xr_non_ag_wny.sel(lu=nonag_lus)
-        .expand_dims('lm').assign_coords(lm=['dry'])
-        .reindex(lm=['dry', 'irr'], fill_value=0)
+    # ── The sum: each cell's net yield per block, and over every block ──
+    by_type = {
+        'ag': entries.cell_total(ag_net_yield, data.NCELLS),
+        'ag-man': entries.cell_total(am_net_yield, data.NCELLS),
+        'non-ag': entries.cell_total(non_ag_net_yield, data.NCELLS),
+    }
+    save_layers(
+        pd.MultiIndex.from_tuples([('ALL',), ('ag',), ('ag-man',), ('non-ag',)], names=['Type']),
+        [sum(by_type.values()), *by_type.values()],
+        data.NCELLS,
+        path / f'xr_water_yield_sum_{yr_cal}.nc',
     )
 
-    # Build by Type (ag / ag-man / non-ag) then add ALL
-    sum_wny_ag = raw_wny_ag.sum(['lm', 'lu']).expand_dims({'Type': ['ag']})
-    sum_wny_am = am_sum_wny.sum(['lm', 'lu']).expand_dims({'Type': ['ag-man']})
-    sum_wny_nonag = xr_non_ag_wny.sel(lu=nonag_lus).sum('lu').expand_dims({'Type': ['non-ag']})
-
-    sum_wny = xr.concat([sum_wny_ag, sum_wny_am, sum_wny_nonag], dim='Type')
-    sum_wny = add_all(sum_wny, dims=['Type'])
-
-    xr_sum_wny_cat = sum_wny.stack(layer=['Type']).drop_vars(['region_water', 'region_NRM']).compute()
-    save2nc(xr_sum_wny_cat, Path(path) / f'xr_water_yield_sum_{yr_cal}.nc')
-
-
-    # ==================== Write Original Targets for Relaxed Watershed Regions ====================
-    water_relaxed_region_raw_targets = pd.DataFrame(
-        [[k, v, data.WATER_REGION_NAMES[k]] for k, v in data.WATER_RELAXED_REGION_RAW_TARGETS.items()], 
-        columns=['Region Id', 'Target', 'Region Name']
+    # ── The original targets of the watershed regions whose limit was relaxed ──
+    relaxed = pd.DataFrame(
+        [[code, target, data.WATER_REGION_NAMES[code]] for code, target in data.WATER_RELAXED_REGION_RAW_TARGETS.items()],
+        columns=['Region Id', 'Target', 'Region Name'],
     )
-    water_relaxed_region_raw_targets['Year'] = yr_cal
-    water_relaxed_region_raw_targets.to_csv(Path(path) / f'water_yield_relaxed_region_raw_{yr_cal}.csv', index=False)
+    relaxed['Year'] = yr_cal
+    relaxed.to_csv(path / f'water_yield_relaxed_region_raw_{yr_cal}.csv', index=False)
 
-    return (
-        f"Water yield data written for year {yr_cal}",
-        {
-            'water_yield': {
-                'ag': (xr_ag_wny_cat.min().item(), xr_ag_wny_cat.max().item()),
-                'non_ag': (xr_non_ag_wny_cat.min().item(), xr_non_ag_wny_cat.max().item()),
-                'am': (xr_am_wny_cat.min().item(), xr_am_wny_cat.max().item()),
-                'sum': (xr_sum_wny_cat.min().item(), xr_sum_wny_cat.max().item()),
-            }
-        }
-    )
-
+    return f"Water yield data written for year {yr_cal}"
 
 
 # ── Biodiversity ─────────────────────────────────────────────────────────────

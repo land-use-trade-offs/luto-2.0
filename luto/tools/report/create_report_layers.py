@@ -1242,14 +1242,9 @@ def save_report_layer(raw_data_dir: str):
 
     files_water = files.query('base_name.str.contains("water_yield")')
     
-    water_magnitudes = (
-        *cell_magnitudes['water_yield']['ag'],
-        *cell_magnitudes['water_yield']['non_ag'],
-        *cell_magnitudes['water_yield']['am'],
-        *cell_magnitudes['water_yield']['sum'],
-    )
-
-    water_min_max = (min(water_magnitudes), max(water_magnitudes))
+    water_min_max = value_range(files_water.query(
+        'base_name.isin(["xr_water_yield_ag", "xr_water_yield_ag_management", "xr_water_yield_non_ag", "xr_water_yield_sum"])'
+    ))
 
     water_sum = files_water.query('base_name == "xr_water_yield_sum"')
     get_map2json(water_sum, None, water_min_max, f'{SAVE_DIR}/map_layers/map_water_yield_Sum.js')
