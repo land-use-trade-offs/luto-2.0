@@ -899,14 +899,12 @@ def save_report_layer(raw_data_dir: str):
     files_bio = files.query('base_name.str.contains("biodiversity")')
     
     bio_quality_vals = [v for lst in cell_magnitudes.get('bio_quality', {}).values() for v in lst]
-    gbf2_vals        = [v for lst in cell_magnitudes.get('biodiversity_GBF2',       {}).values() for v in lst]
     gbf3_vals        = [v for lst in cell_magnitudes.get('biodiversity_GBF3',       {}).values() for v in lst]
     gbf4_snes_vals   = [v for lst in cell_magnitudes.get('biodiversity_GBF4_SNES',  {}).values() for v in lst]
     gbf4_ecnes_vals  = [v for lst in cell_magnitudes.get('biodiversity_GBF4_ECNES', {}).values() for v in lst]
     gbf8_vals        = [v for lst in cell_magnitudes.get('biodiversity_GBF8',       {}).values() for v in lst]
     
     bio_min_max        = (min(bio_quality_vals),    max(bio_quality_vals))   # bio_quality always has values 
-    gbf2_min_max       = (min(gbf2_vals),           max(gbf2_vals))          if gbf2_vals          else bio_min_max
     gbf3_min_max       = (min(gbf3_vals),           max(gbf3_vals))          if gbf3_vals          else bio_min_max
     gbf4_snes_min_max  = (min(gbf4_snes_vals),      max(gbf4_snes_vals))     if gbf4_snes_vals     else bio_min_max
     gbf4_ecnes_min_max = (min(gbf4_ecnes_vals),     max(gbf4_ecnes_vals))    if gbf4_ecnes_vals    else bio_min_max
@@ -951,16 +949,17 @@ def save_report_layer(raw_data_dir: str):
 
     # GBF2
     if settings.GBF2_TARGET != 'off':
+        gbf2_min_max = value_range(files_bio.query('base_name.str.startswith("xr_biodiversity_GBF2_priority")'))
         bio_GBF2_ag = files_bio.query('base_name == "xr_biodiversity_GBF2_priority_ag"')
-        get_map2json(bio_GBF2_ag, None, gbf2_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF2_Ag.js')
+        get_map2json(bio_GBF2_ag, None, gbf2_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF2_Ag.js', min_layer_total=1)     # display cut: 1 ha
         print('│   ├── Biodiversity GBF2 Ag layer saved.')
 
         bio_GBF2_am = files_bio.query('base_name == "xr_biodiversity_GBF2_priority_ag_management"')
-        get_map2json(bio_GBF2_am, None, gbf2_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF2_Am.js')
+        get_map2json(bio_GBF2_am, None, gbf2_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF2_Am.js', min_layer_total=1)     # display cut: 1 ha
         print('│   ├── Biodiversity GBF2 Am layer saved.')
 
         bio_GBF2_nonag = files_bio.query('base_name == "xr_biodiversity_GBF2_priority_non_ag"')
-        get_map2json(bio_GBF2_nonag, None, gbf2_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF2_NonAg.js')
+        get_map2json(bio_GBF2_nonag, None, gbf2_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF2_NonAg.js', min_layer_total=1)     # display cut: 1 ha
         print('│   ├── Biodiversity GBF2 Non-Ag layer saved.')
 
         bio_GBF2_sum = files_bio.query('base_name == "xr_biodiversity_GBF2_priority_sum"')

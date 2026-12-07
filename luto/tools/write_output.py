@@ -111,7 +111,6 @@ for setting colorbar limits in the report.
 
 MAX_CELL_MAGNITUDE = {
     'bio_quality':              {'ag': [], 'non_ag': [], 'am': [], 'all': []},
-    'biodiversity_GBF2':        {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
     'biodiversity_GBF3':        {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
     'biodiversity_GBF4_SNES':   {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
     'biodiversity_GBF4_ECNES':  {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
@@ -2663,6 +2662,31 @@ def write_water(data: Data, yr_cal: int, path: str | Path) -> str:
 
 # ── Biodiversity ─────────────────────────────────────────────────────────────
 
+def habitat_contribution(data: Data, yr_cal: int) -> dict:
+    """The year's shares x the habitat contribution of what they hold, the base every GBF score multiplies by its
+    layer (GBF2's degraded area, a GBF3 / GBF4 / GBF8 item's layer): {Type: Entries}, the non-zero values of
+      - 'Agricultural Land-use'     : (lm, lu) share x the land use's contribution
+      - 'Non-Agricultural Land-use' : lu share x the land use's contribution
+      - 'Agricultural Management'   : (am, lm, lu) share x the option's contribution at the cell."""
+    ag = entries.ag_shares(data, yr_cal)
+    non_ag = entries.non_ag_shares(data, yr_cal)
+    am = entries.am_shares(data, yr_cal)
+    am_contribution = np.zeros(am.value.size, np.float32)
+    for option, contribution_by_lu in ag_biodiversity.get_ag_management_biodiversity_contribution(data, yr_cal).items():
+        for lu_idx, contribution_r in contribution_by_lu.items():                         # lu_idx: the land use's position in the option's land uses
+            at = (am.codes['am'] == data.AG_MAN_DESC.index(option)) & (am.codes['lu'] == data.DESC2AGLU[data.AG_MAN_LU_DESC[option][lu_idx]])
+            am_contribution[at] = contribution_r[am.cell[at]]
+    return {
+        'Agricultural Land-use': entries.nonzero(ag._replace(
+            value=ag.value * ag_biodiversity.get_ag_biodiversity_contribution(data).astype(np.float32)[ag.codes['lu']]
+        )),
+        'Non-Agricultural Land-use': entries.nonzero(non_ag._replace(
+            value=non_ag.value * np.array(list(non_ag_biodiversity.get_non_ag_lu_biodiv_contribution(data).values()), np.float32)[non_ag.codes['lu']]
+        )),
+        'Agricultural Management': entries.nonzero(am._replace(value=am.value * am_contribution)),
+    }
+
+
 def write_biodiversity_quality_scores(data: Data, yr_cal, path):
     ''' No annualisation needed: biodiversity quality scores are a point-in-time
     snapshot (stock) derived from the `yr_cal` lumap, not a flow over `gap` years.
@@ -2915,102 +2939,64 @@ def write_biodiversity_quality_scores(data: Data, yr_cal, path):
 
 
 
-def write_biodiversity_GBF2_scores(data: Data, yr_cal, path):
-    ''' No annualisation needed: GBF2 scores are a point-in-time snapshot (stock)
-    derived from the `yr_cal` lumap, not a flow over `gap` years.
-
-    Biodiversity GBF2 only being written to disk when `GBF2_TARGET` is not 'off' '''
-
-    # Do nothing if biodiversity limits are off and no need to report
+def write_biodiversity_GBF2_scores(data: Data, yr_cal: int, path: str | Path) -> str:
+    """The GBF2 score of the year (priority degraded areas): Σ over the land uses and managements of share x the
+    cell's priority degraded area (ha) x the land use's biodiversity contribution, from the share entries.
+      - ag    : (the year's share - the base year's), so the base-year land use scores 0 and the change is the
+                restoration (the weights carry the savanna penalty as BIO_GBF2_BASE_YR does)
+      - non-ag: the share
+      - am    : the share x the option's contribution at the cell
+    The CSV: Σ per (region, dims), both region levels and AUSTRALIA, with the contribution relative to the base-year
+    degraded score (%), the denominator of the solver's target. The layers: those of the AUSTRALIA rows; the sum file
+    one layer per Type and 'ALL'. Every non-zero row and layer: the report applies its display cut.
+    A snapshot of the year (a stock), not annualised. Written only when GBF2_TARGET is not 'off'."""
     if settings.GBF2_TARGET == 'off':
         return 'Skipped: Biodiversity GBF2 scores not written as `GBF2_TARGET` is set to "off"'
+    path = Path(path)
+    mask_area_r = ag_biodiversity.get_GBF2_MASK_area(data).astype(np.float32)        # ha of priority degraded area per cell
 
-        
-    # Unpack the ag managements and land uses
-    am_lu_unpack = [(am, l) for am, lus in data.AG_MAN_LU_DESC.items() for l in lus]
-
-    # Get decision variables for the year
-    ag_dvar_mrj = chunk_unify_size(
-        tools.ag_mrj_to_xr(data, data.ag_dvars[yr_cal])
-    ).assign_coords(region_state=('cell', data.REGION_STATE_NAME), region_NRM=('cell', data.REGION_NRM_NAME))
-    non_ag_dvar_rk = chunk_unify_size(
-        tools.non_ag_rk_to_xr(data, data.non_ag_dvars[yr_cal])
-    ).assign_coords(region_state=('cell', data.REGION_STATE_NAME), region_NRM=('cell', data.REGION_NRM_NAME))
-    am_dvar_amrj = chunk_unify_size(
-        tools.am_mrj_to_xr(data, data.ag_man_dvars[yr_cal])
-    ).assign_coords(region_state=('cell', data.REGION_STATE_NAME), region_NRM=('cell', data.REGION_NRM_NAME))
-
-    # Get the priority degraded areas 
-    GBF2_MASK_area_ha = ag_biodiversity.get_GBF2_MASK_area(data)
-    
-    # Get the priority degraded areas score
-    priority_degraded_area_score_r = xr.DataArray(
-        GBF2_MASK_area_ha.astype(np.float32),
-        dims=['cell'],
-        coords={'cell':range(data.NCELLS)}
-    )
-
-    # Get the impacts of each ag/non-ag/am to vegetation matrices
-    ag_impact_j = xr.DataArray(
-        ag_biodiversity.get_ag_biodiversity_contribution(data).astype(np.float32),
-        dims=['lu'],
-        coords={'lu':data.AGRICULTURAL_LANDUSES}
-    )
-    non_ag_impact_k = xr.DataArray(
-        np.array(list(non_ag_biodiversity.get_non_ag_lu_biodiv_contribution(data).values()), dtype=np.float32),
-        dims=['lu'],
-        coords={'lu':data.NON_AGRICULTURAL_LANDUSES}
-    )
-    am_impact_ajr = xr.DataArray(
-        np.stack([
-            arr.astype(np.float32)
-            for v in ag_biodiversity.get_ag_management_biodiversity_contribution(data, yr_cal).values()
-            for arr in v.values()
-        ]),
-        dims=['idx', 'cell'],
-        coords={
-            'idx': pd.MultiIndex.from_tuples(am_lu_unpack, names=['am', 'lu']),
-            'cell': range(data.NCELLS)}
-    ).unstack()
-
-    # Masked base-year ag dvar (consistent masking with ag_dvar_mrj)
-    BASEYEAR_dvar = chunk_unify_size(
-        tools.ag_mrj_to_xr(data, data.AG_L_MRJ)
-    ).assign_coords(region_state=('cell', data.REGION_STATE_NAME), region_NRM=('cell', data.REGION_NRM_NAME))
-
-    # Denominator: total degraded area score at base year, consistent with solver target formula.
-    # = (BIO_GBF2_MASK * REAL_AREA * AG_MASK_PROPORTION_R).sum() - BIO_GBF2_BASE_YR.sum()
-    degreded_area_weighted_bio_contr = (
+    # Denominator: the degraded score at the base year, the solver's target formula
+    degraded_score = (
         float((data.BIO_GBF2_MASK * data.REAL_AREA.values * data.AG_MASK_PROPORTION_R).sum())
         - float(data.BIO_GBF2_BASE_YR.sum())
     )
 
-    # Calculate xarray biodiversity GBF2 scores;
-    #   ag: (current - base): the weights carry the savanna penalty as BIO_GBF2_BASE_YR does, so the base-year
-    #       land use scores exactly BIO_GBF2_BASE_YR and the change is the restoration.
-    #   non-ag and am: absolute score (zero in base year 2010).
-    xr_gbf2_ag      = priority_degraded_area_score_r * ag_impact_j * (ag_dvar_mrj - BASEYEAR_dvar)
-    xr_gbf2_non_ag  = priority_degraded_area_score_r * non_ag_impact_k * non_ag_dvar_rk
-    xr_gbf2_am      = priority_degraded_area_score_r * am_impact_ajr * am_dvar_amrj
+    # ── The scores as entries: ag (the change from the base year), non-ag, ag management ──
+    ag = entries.ag_shares(data, yr_cal)
+    base_m, base_cell, base_j = np.nonzero(data.AG_L_MRJ)
+    ag_change = entries.sum_over(entries.concat(
+        ag,
+        entries.Entries(
+            labels=ag.labels,
+            codes={
+                'lm': base_m,
+                'lu': base_j,
+            },
+            cell=base_cell,
+            value=-data.AG_L_MRJ[base_m, base_cell, base_j].astype(np.float32),
+        ),
+    ))
+    contribution = habitat_contribution(data, yr_cal)
+    ag_score = entries.nonzero(ag_change._replace(
+        value=ag_change.value * mask_area_r[ag_change.cell] * ag_biodiversity.get_ag_biodiversity_contribution(data).astype(np.float32)[ag_change.codes['lu']]
+    ))
+    non_ag_score, am_score = (
+        entries.nonzero(part._replace(value=part.value * mask_area_r[part.cell]))
+        for part in (contribution['Non-Agricultural Land-use'], contribution['Agricultural Management'])
+    )
 
-    xr_gbf2_ag      = add_all(xr_gbf2_ag,     ['lm', 'lu'])
-    xr_gbf2_non_ag  = add_all(xr_gbf2_non_ag, ['lu'])
-    xr_gbf2_am      = add_all(xr_gbf2_am,     ['lm', 'lu', 'am'])
-
-    GBF2_score_ag, GBF2_score_ag_AUS = bio_to_region_and_aus_df(
-        xr_gbf2_ag, group_dims=['lm', 'lu'],
-        value_name='Area Weighted Score (ha)', base_score=degreded_area_weighted_bio_contr, yr_cal=yr_cal, region_levels=['region_state', 'region_NRM'])
-    GBF2_score_non_ag, GBF2_score_non_ag_AUS = bio_to_region_and_aus_df(
-        xr_gbf2_non_ag, group_dims=['lu'],
-        value_name='Area Weighted Score (ha)', base_score=degreded_area_weighted_bio_contr, yr_cal=yr_cal, region_levels=['region_state', 'region_NRM'])
-    GBF2_score_am, GBF2_score_am_AUS = bio_to_region_and_aus_df(
-        xr_gbf2_am, group_dims=['am', 'lm', 'lu'],
-        value_name='Area Weighted Score (ha)', base_score=degreded_area_weighted_bio_contr, yr_cal=yr_cal, region_levels=['region_state', 'region_NRM'])
-
-    GBF2_score_ag       = GBF2_score_ag.assign(Type='Agricultural Land-use')
-    GBF2_score_non_ag   = GBF2_score_non_ag.assign(Type='Non-Agricultural Land-use')
-    GBF2_score_am       = GBF2_score_am.assign(Type='Agricultural Management')
-        
+    # ── The CSV ──
+    tables = {
+        'Agricultural Land-use': entries.region_table(ag_score, data, yr_cal, all_dims=['lm', 'lu']),
+        'Non-Agricultural Land-use': entries.region_table(non_ag_score, data, yr_cal, all_dims=['lu']),
+        'Agricultural Management': entries.region_table(am_score, data, yr_cal, all_dims=['am', 'lm', 'lu']),
+    }
+    GBF2_score_ag, GBF2_score_non_ag, GBF2_score_am = (
+        table
+        .rename(columns={'Value': 'Area Weighted Score (ha)'})
+        .assign(Relative_Contribution_Percentage=table['Value'] / degraded_score * 100, Type=type_name)
+        for type_name, table in tables.items()
+    )
     # Fill nan to empty dataframes
     if GBF2_score_ag.empty:
         GBF2_score_ag = pd.DataFrame(
@@ -3051,23 +3037,19 @@ def write_biodiversity_GBF2_scores(data: Data, yr_cal, path):
             }
         )
         
-    # Save to disk  
-    df = pd.concat([
-            GBF2_score_ag,
-            GBF2_score_non_ag,
-            GBF2_score_am], axis=0
-        ).rename(columns={
-            'lu':'Landuse',
-            'lm':'Water_supply',
-            'am':'Agricultural Management',
-            'Relative_Contribution_Percentage':'Contribution Relative to Pre-1750 Level (%)',
-            'Priority_Target':'Priority Target (%)'}
-        ).reset_index(drop=True
-        ).infer_objects(copy=False
-        ).replace({'dry':'Dryland', 'irr':'Irrigated'}
-        )
-    df.to_csv(Path(path) / f'biodiversity_GBF2_priority_scores_{yr_cal}.csv', index=False)
-
+    (
+        pd.concat([GBF2_score_ag, GBF2_score_non_ag, GBF2_score_am], axis=0)
+        .rename(columns={
+            'lu': 'Landuse',
+            'lm': 'Water_supply',
+            'am': 'Agricultural Management',
+            'Relative_Contribution_Percentage': 'Contribution Relative to Pre-1750 Level (%)',
+        })
+        .reset_index(drop=True)
+        .infer_objects(copy=False)
+        .replace({'dry': 'Dryland', 'irr': 'Irrigated'})
+        .to_csv(path / f'biodiversity_GBF2_priority_scores_{yr_cal}.csv', index=False)
+    )
 
     # ------------------------- Vectorize GBF2 mask to GeoJSON -------------------------
     # Written to data.path (not DATA_REPORT) so write_data never pre-creates DATA_REPORT.
@@ -3103,71 +3085,20 @@ def write_biodiversity_GBF2_scores(data: Data, yr_cal, path):
 
 
 
-    # ------------------------- Stack array, get valid layers -------------------------
+    # ── The layers: those of the AUSTRALIA rows; the sum file one layer per Type ──
+    save_australia_layers(data, ag_score, tables['Agricultural Land-use'], path / f'xr_biodiversity_GBF2_priority_ag_{yr_cal}.nc')
+    save_australia_layers(data, non_ag_score, tables['Non-Agricultural Land-use'], path / f'xr_biodiversity_GBF2_priority_non_ag_{yr_cal}.nc')
+    save_australia_layers(data, am_score, tables['Agricultural Management'], path / f'xr_biodiversity_GBF2_priority_ag_management_{yr_cal}.nc')
 
-    # ---- Ag valid layers ----
-    if GBF2_score_ag_AUS.empty:
-        valid_layers_stack_ag = xr.DataArray(
-            np.zeros((1, 1, data.NCELLS), dtype=np.float32),
-            dims=['lm', 'lu', 'cell'],
-            coords={'lm': ['ALL'], 'lu': ['ALL'], 'cell': range(data.NCELLS)}
-        ).stack(layer=['lm', 'lu'])
-
-    else:
-        valid_ag_layers = pd.MultiIndex.from_frame(GBF2_score_ag_AUS[['lm', 'lu']]).sort_values()
-        valid_layers_stack_ag = xr_gbf2_ag.stack(layer=['lm', 'lu']).sel(layer=valid_ag_layers).drop_vars(['region_state', 'region_NRM'], errors='ignore').compute()
-
-    # ---- Non-ag valid layers ----
-    valid_non_ag_layers = pd.MultiIndex.from_frame(GBF2_score_non_ag_AUS[['lu']]).sort_values()
-
-    if GBF2_score_non_ag_AUS.empty:
-        valid_layers_stack_non_ag = xr.DataArray(
-            np.zeros((1, data.NCELLS), dtype=np.float32),
-            dims=['lu', 'cell'],
-            coords={'lu': ['ALL'], 'cell': range(data.NCELLS)}
-        ).stack(layer=['lu'])
-
-    else:
-        valid_layers_stack_non_ag = xr_gbf2_non_ag.stack(layer=['lu']).sel(layer=valid_non_ag_layers).drop_vars(['region_state', 'region_NRM'], errors='ignore').compute()
-
-    # ---- Ag management valid layers ----
-    valid_am_layers = pd.MultiIndex.from_frame(GBF2_score_am_AUS[['am', 'lm', 'lu']]).sort_values()
-
-    if GBF2_score_am_AUS.empty:
-        valid_layers_stack_am = xr.DataArray(
-            np.zeros((1, 1, 1, data.NCELLS), dtype=np.float32),
-            dims=['am', 'lm', 'lu', 'cell'],
-            coords={'am': ['ALL'], 'lm': ['ALL'], 'lu': ['ALL'], 'cell': range(data.NCELLS)}
-        ).stack(layer=['am', 'lm', 'lu'])
-
-    else:
-        valid_layers_stack_am = xr_gbf2_am.stack(layer=['am', 'lm', 'lu']).sel(layer=valid_am_layers).drop_vars(['region_state', 'region_NRM'], errors='ignore').compute()
-
-    # min/max should calculated using array without appending mosaic layers
-    save2nc(valid_layers_stack_ag, Path(path) / f'xr_biodiversity_GBF2_priority_ag_{yr_cal}.nc')
-    save2nc(valid_layers_stack_non_ag, Path(path) / f'xr_biodiversity_GBF2_priority_non_ag_{yr_cal}.nc')
-    save2nc(valid_layers_stack_am, Path(path) / f'xr_biodiversity_GBF2_priority_ag_management_{yr_cal}.nc')
-
-    # --- Sum GBF2 (Ag + Am + NonAg) — Type dimension matches Quality Sum pattern ---
-    xr_gbf2_all = xr.concat(
-        [   xr_gbf2_ag.sum(dim=['lm', 'lu']).expand_dims({'Type': ['ag']}),
-            xr_gbf2_non_ag.sum(dim=['lu']).expand_dims({'Type': ['non-ag']}),
-            xr_gbf2_am.sum(dim=['am', 'lm', 'lu']).expand_dims({'Type': ['ag-man']})
-        ], dim='Type'
+    totals = [entries.cell_total(part, data.NCELLS).astype(np.float32) for part in (ag_score, non_ag_score, am_score)]
+    save_layers(
+        pd.MultiIndex.from_arrays([['ALL', 'ag', 'non-ag', 'ag-man']], names=['Type']),
+        [sum(totals)] + totals,
+        data.NCELLS,
+        path / f'xr_biodiversity_GBF2_priority_sum_{yr_cal}.nc',
     )
-    xr_gbf2_all = add_all(xr_gbf2_all, dims=['Type'])
-    xr_sum_gbf2_cat = xr_gbf2_all.stack(layer=['Type']).drop_vars(['region_state', 'region_NRM'], errors='ignore').compute()
-    save2nc(xr_sum_gbf2_cat, Path(path) / f'xr_biodiversity_GBF2_priority_sum_{yr_cal}.nc')
 
-    magnitudes = {
-        'biodiversity_GBF2': {
-            'ag':     get_mag(valid_layers_stack_ag),
-            'non_ag': get_mag(valid_layers_stack_non_ag),
-            'am':     get_mag(valid_layers_stack_am),
-            'sum':    get_mag(xr_sum_gbf2_cat),
-        }
-    }
-    return (f"Biodiversity GBF2 priority scores written for year {yr_cal}", magnitudes)
+    return f"Biodiversity GBF2 priority scores written for year {yr_cal}"
 
 
 

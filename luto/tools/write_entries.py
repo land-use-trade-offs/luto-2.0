@@ -181,6 +181,16 @@ def existing_capacity(data: Data, yr_cal: int) -> Entries:
 
 # ── Operations on entries ────────────────────────────────────────────────────
 
+def nonzero(entries: Entries) -> Entries:
+    """The entries whose value is not 0."""
+    on = entries.value != 0
+    return entries._replace(
+        codes={dim: code[on] for dim, code in entries.codes.items()},
+        cell=entries.cell[on],
+        value=entries.value[on],
+    )
+
+
 def concat(*parts: Entries) -> Entries:
     """One Entries from several. A dim's labels are the first part's, then each later part's new labels in their order.
 
