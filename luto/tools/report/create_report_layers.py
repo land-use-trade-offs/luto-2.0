@@ -1148,15 +1148,8 @@ def save_report_layer(raw_data_dir: str):
 
     files_ghg = files.query('base_name.str.contains("GHG")')
     
-    ghg_magnitudes = (
-        *cell_magnitudes['ghg_emission']['ag'],
-        *cell_magnitudes['ghg_emission']['non_ag'],
-        *cell_magnitudes['ghg_emission']['ag_man'],
-        # *cell_magnitudes['ghg_emission']['transition'],
-        *cell_magnitudes['ghg_emission'].get('sum', []),
-    )
-
-    ghg_min_max = (min(ghg_magnitudes), max(ghg_magnitudes))
+    ghg_min_max = value_range(files_ghg.query(
+        'base_name.isin(["xr_GHG_ag", "xr_GHG_ag_management", "xr_GHG_non_ag", "xr_GHG_sum"])'))   # transition: its own scale, not shown
 
     ghg_ag = files_ghg.query('base_name == "xr_GHG_ag"')
     get_map2json(ghg_ag, None, ghg_min_max, f'{SAVE_DIR}/map_layers/map_GHG_Ag.js')

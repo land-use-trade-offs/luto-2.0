@@ -120,7 +120,6 @@ MAX_CELL_MAGNITUDE = {
     'Economics_am':             {'am_revenue': [], 'am_cost': [], 'am_profit': []},
     'Economics_non_ag':         {'non_ag_revenue': [], 'non_ag_cost': [], 'nonag2nonag_cost': [], 'ag2nonag_cost': [], 'non_ag_profit': []},
     'Economics_sum':            {'sum_profit': []},
-    'ghg_emission':             {'ag': [], 'non_ag': [], 'ag_man': [], 'transition': [], 'sum': []},
     'water_yield':              {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
     'renewable_energy':         [],
     'renewable_existing_dvar':  [],
@@ -2567,265 +2566,251 @@ def write_crosstab(data: Data, yr_cal, path):
 
 # ── GHG ──────────────────────────────────────────────────────────────────────
 
-def write_ghg(data: Data, yr_cal: int, path: str):
-    """Mixed annualisation: ag/non-ag/ag-man GHG matrices (`ag_g_rsmj`, `non_ag_g_rk`,
-    `ag_man_g_mrj` from `get_ghg_matrices`/`get_agricultural_management_ghg_matrices`)
-    are already annual emission rates and are NOT divided by `gap`. 
-    
-    The transition penalty matrix (`ghg_t_smrj`) represents a one-off emission incurred 
-    over the period since the previous simulated year and IS divided by `gap`.
+def write_ghg(data: Data, yr_cal: int, path: str | Path) -> str:
+    """The GHG emissions (t CO2e a year): the total against the limit (GHG_emissions), the two constraint rows
+    (GHG_emissions_split), off-land commodities, and per block (ag by source, non-ag, ag-management, transition) the
+    region table (GHG_emissions_separate_*.csv: both region levels and AUSTRALIA) and the map layers (xr_GHG_*.nc,
+    xr_transition_GHG: the layers with an AUSTRALIA row, sorted); the sum file has every cell's total per block.
 
-    Write all GHG emissions outputs to NetCDF and CSV files.
-
-    Covers: total/limit summary, off-land commodity, agricultural land-use,
-    non-agricultural land-use, agricultural management, land-use transition
-    penalties, and cross-category sum.
-    See docs/FINDINGS.md, 20260612.
-    """
+    Emission = share x the block's GHG coefficient at the share's cell; every share counts, no clean-up threshold.
+    The ag / non-ag / ag-management coefficients are annual rates (not divided by the year gap); the transition
+    emissions are one-off over the step since the previous simulated year and ARE divided by it, computed only in the
+    cells a transition moved. See docs/FINDINGS.md, 20260612."""
+    path = Path(path)
     yr_idx = yr_cal - data.YR_CAL_BASE
-    gap = get_year_gap(data, yr_cal)  # annualise: divide period value matrices by this
 
-    # ==================== Total / Limit Summary ====================
-
+    # ── Total and limit ──
     # The limit on LUTO's modelled net emissions (GHG_EMISSIONS_TCO2e): the two rows' series with the exogenous
     # constants on their left-hand sides taken out, AG - exogenous ag + LULUCF_MOD + plantings baseline.
     # Each row is compared with its own series in GHG_emissions_split_<yr>.csv.
     if settings.GHG_EMISSIONS_LIMITS == 'off':
         ghg_limits = 0
     else:
-        t = data.GHG_TARGETS.loc[yr_cal]
-        ghg_limits = t['AG_t'] - t['AG_EXO_t'] + t['LULUCF_MOD_t'] + t['PLANTINGS_BASELINE_t']
+        targets = data.GHG_TARGETS.loc[yr_cal]
+        ghg_limits = targets['AG_t'] - targets['AG_EXO_t'] + targets['LULUCF_MOD_t'] + targets['PLANTINGS_BASELINE_t']
     if yr_cal >= data.YR_CAL_BASE + 1:
         ghg_emissions = data.prod_data[yr_cal]['GHG']
     else:
-        # This branch only runs at the base year, so key the base-year dvars by data.YR_CAL_BASE
-        # (robust for offline/redo writes; settings.SIM_YEARS need not match the checkpoint's run).
         ghg_emissions = (ag_ghg.get_ghg_matrices(data, yr_idx, aggregate=True) * data.ag_dvars[data.YR_CAL_BASE]).sum()
     pd.DataFrame({
         'Variable': ['GHG_EMISSIONS_LIMIT_TCO2e', 'GHG_EMISSIONS_TCO2e'],
         'Emissions (t CO2e)': [ghg_limits, ghg_emissions],
         'Year': yr_cal,
-    }).to_csv(Path(path) / f'GHG_emissions_{yr_cal}.csv', index=False)
+    }).to_csv(path / f'GHG_emissions_{yr_cal}.csv', index=False)
 
-    # ==================== The two constraint rows (agriculture, net LULUCF) ====================
-
+    # ── The two constraint rows (agriculture, net LULUCF) ──
     if 'GHG_split' in data.prod_data.get(yr_cal, {}):
-        data.prod_data[yr_cal]['GHG_split'].to_csv(Path(path) / f'GHG_emissions_split_{yr_cal}.csv', index=False)
+        data.prod_data[yr_cal]['GHG_split'].to_csv(path / f'GHG_emissions_split_{yr_cal}.csv', index=False)
 
-    # ==================== Off-land Commodity ====================
-
-    offland_ghg = (
+    # ── Off-land commodities ──
+    (
         data.OFF_LAND_GHG_EMISSION.sel(year=yr_cal)
         .to_dataframe('Total GHG Emissions (tCO2e)')
         .reset_index(drop=True)
         .rename(columns={'year': 'Year', 'Commodity': 'COMMODITY'})
         [['Year', 'COMMODITY', 'Emission Type', 'Emission Source', 'Total GHG Emissions (tCO2e)']]
+        .to_csv(path / f'GHG_emissions_offland_commodity_{yr_cal}.csv', index=False)
     )
-    offland_ghg.to_csv(Path(path) / f'GHG_emissions_offland_commodity_{yr_cal}.csv', index=False)
 
-    # ==================== Agricultural Land-use ====================
-
-    ag_g_xr = xr.Dataset(ag_ghg.get_ghg_matrices(data, yr_idx, aggregate=False)
-        ).rename({'dim_0': 'cell'})
-    ag_dvar_mrj = chunk_unify_size(tools.ag_mrj_to_xr(data, data.ag_dvars[yr_cal])
-        ).assign_coords(region_state=('cell', data.REGION_STATE_NAME), region_NRM=('cell', data.REGION_NRM_NAME))
-
-    mindex = pd.MultiIndex.from_tuples(ag_g_xr.data_vars.keys(), names=['GHG_source', 'lm', 'lu'])
-    mindex_coords = xr.Coordinates.from_pandas_multiindex(mindex, 'variable')
-    ag_g_rsmj = chunk_unify_size(ag_g_xr.to_dataarray().assign_coords(mindex_coords).unstack())
-    ag_g_rsmj['GHG_source'] = ag_g_rsmj['GHG_source'].to_series().infer_objects(copy=False).replace(GHG_NAMES)
-
-    ghg_e = ag_g_rsmj * ag_dvar_mrj
-    ghg_e = add_all(ghg_e, ['lm', 'GHG_source', 'lu'])
-
-    ghg_ag_df, ghg_ag_df_AUS = to_region_and_aus_df(ghg_e, ['lm', 'GHG_source', 'lu'], yr_cal, region_levels=['region_state', 'region_NRM'])
-    (ghg_ag_df
+    # ── Agricultural: each (lm, lu) share x the coefficient of every source of that (lm, lu) ──
+    ag_coefficients = ag_ghg.get_ghg_matrices(data, yr_idx, aggregate=False)     # DataFrame: cell x (source, lm, lu)
+    ag = entries.ag_shares(data, yr_cal)
+    lm_lu = pd.MultiIndex.from_tuples(
+        sorted({(lm, lu) for _, lm, lu in ag_coefficients.columns}),
+        names=['lm', 'lu'],
+    )
+    at_lm_lu = dict(zip(lm_lu, entries.layer_entries(ag, lm_lu)))
+    sources = sorted({GHG_NAMES[source] for source, _, _ in ag_coefficients.columns})
+    parts = []                                                       # (lm, source, lu, cell, t CO2e) of each column
+    for (source, lm, lu), coefficient in ag_coefficients.items():
+        at = at_lm_lu[(lm, lu)]
+        parts.append((
+            ag.codes['lm'][at],
+            np.full(at.size, sources.index(GHG_NAMES[source])),
+            ag.codes['lu'][at],
+            ag.cell[at],
+            ag.value[at] * coefficient.values[ag.cell[at]],
+        ))
+    lm, source, lu, cell, value = (np.concatenate(field) for field in zip(*parts))
+    ghg_ag = entries.Entries(
+        labels={
+            'lm': data.LANDMANS,
+            'GHG_source': sources,
+            'lu': data.AGRICULTURAL_LANDUSES,
+        },
+        codes={
+            'lm': lm,
+            'GHG_source': source,
+            'lu': lu,
+        },
+        cell=cell,
+        value=value.astype(np.float32),
+    )
+    ag_table = entries.region_table(ghg_ag, data, yr_cal, all_dims=['lm', 'GHG_source', 'lu'])
+    (
+        ag_table
         .rename(columns={'Value': 'Value (t CO2e)', 'lu': 'Land-use', 'lm': 'Water_supply', 'GHG_source': 'Source'})
         .assign(Type='Agricultural Land-use')
-        .infer_objects(copy=False)
         .replace({'dry': 'Dryland', 'irr': 'Irrigated'})
-        .query('abs(`Value (t CO2e)`) > 1e-3')
-        .to_csv(Path(path) / f'GHG_emissions_separate_agricultural_landuse_{yr_cal}.csv', index=False))
-    ghg_df_AUS = ghg_ag_df_AUS
-
-    valid_ghg_layers = pd.MultiIndex.from_frame(ghg_df_AUS[['lm', 'GHG_source', 'lu']]).sort_values()
-    valid_layers_stack_ghg = ghg_e.stack(layer=['lm', 'GHG_source', 'lu']).sel(layer=valid_ghg_layers).drop_vars(['region_state', 'region_NRM'], errors='ignore').compute()
-    save2nc(valid_layers_stack_ghg, Path(path) / f'xr_GHG_ag_{yr_cal}.nc')
-
-    # ==================== Non-Agricultural Land-use ====================
-
-    non_ag_dvar_rk = chunk_unify_size(tools.non_ag_rk_to_xr(data, data.non_ag_dvars[yr_cal])
-        ).assign_coords(region_state=('cell', data.REGION_STATE_NAME), region_NRM=('cell', data.REGION_NRM_NAME))
-    non_ag_g_rk = tools.non_ag_rk_to_xr(
-        data,
-        non_ag_ghg.get_ghg_matrix(data, ag_ghg.get_ghg_matrices(data, yr_idx, aggregate=True))
+        .to_csv(path / f'GHG_emissions_separate_agricultural_landuse_{yr_cal}.csv', index=False)
+    )
+    valid = entries.australia_layers(ag_table, ['lm', 'GHG_source', 'lu'])
+    save_layers(
+        valid,
+        entries.layers(ghg_ag, valid, data.NCELLS),
+        data.NCELLS,
+        path / f'xr_GHG_ag_{yr_cal}.nc',
     )
 
-    xr_ghg_non_ag = non_ag_dvar_rk * non_ag_g_rk
-    xr_ghg_non_ag = add_all(xr_ghg_non_ag, ['lu'])
-
-    ghg_non_ag_df, ghg_non_ag_df_AUS = to_region_and_aus_df(xr_ghg_non_ag, ['lu'], yr_cal, region_levels=['region_state', 'region_NRM'])
-    (ghg_non_ag_df
+    # ── Non-agricultural: each share x its land use's coefficient at the cell ──
+    non_ag_coefficients = non_ag_ghg.get_ghg_matrix(data, ag_ghg.get_ghg_matrices(data, yr_idx, aggregate=True))   # (cell, lu)
+    non_ag = entries.non_ag_shares(data, yr_cal)
+    ghg_non_ag = non_ag._replace(value=(non_ag.value * non_ag_coefficients[non_ag.cell, non_ag.codes['lu']]).astype(np.float32))
+    non_ag_table = entries.region_table(ghg_non_ag, data, yr_cal, all_dims=['lu'])
+    (
+        non_ag_table
         .rename(columns={'Value': 'Value (t CO2e)', 'lu': 'Land-use'})
         .assign(Type='Non-Agricultural Land-use')
-        .query('abs(`Value (t CO2e)`) > 1e-3')
-        .to_csv(Path(path) / f'GHG_emissions_separate_no_ag_reduction_{yr_cal}.csv', index=False))
-
-    valid_non_ag_ghg_layers = pd.MultiIndex.from_frame(ghg_non_ag_df_AUS[['lu']]).sort_values()
-    if ghg_non_ag_df_AUS['Value'].abs().sum() < 1e-3:
-        xr_ghg_non_ag_cat = xr.DataArray(
-            np.zeros((1, data.NCELLS), dtype=np.float32),
-            dims=['lu', 'cell'],
-            coords={'lu': ['ALL'], 'cell': range(data.NCELLS)}
-        ).stack(layer=['lu'])
+        .to_csv(path / f'GHG_emissions_separate_no_ag_reduction_{yr_cal}.csv', index=False)
+    )
+    if non_ag_table.query('region == "AUSTRALIA"').empty:
+        save_layers(
+            pd.MultiIndex.from_tuples([('ALL',)], names=['lu']),
+            [np.zeros(data.NCELLS, np.float32)],
+            data.NCELLS,
+            path / f'xr_GHG_non_ag_{yr_cal}.nc',
+        )
     else:
-        xr_ghg_non_ag_cat = xr_ghg_non_ag.stack(layer=['lu']).sel(layer=valid_non_ag_ghg_layers).drop_vars(['region_state', 'region_NRM'], errors='ignore').compute()
-    save2nc(xr_ghg_non_ag_cat, Path(path) / f'xr_GHG_non_ag_{yr_cal}.nc')
+        valid = entries.australia_layers(non_ag_table, ['lu'])
+        save_layers(
+            valid,
+            entries.layers(ghg_non_ag, valid, data.NCELLS),
+            data.NCELLS,
+            path / f'xr_GHG_non_ag_{yr_cal}.nc',
+        )
 
-    # ==================== Agricultural Management ====================
-
-    ag_man_dvar_mrj = chunk_unify_size(tools.am_mrj_to_xr(data, data.ag_man_dvars[yr_cal])
-        ).assign_coords(region_state=('cell', data.REGION_STATE_NAME), region_NRM=('cell', data.REGION_NRM_NAME))
-    # What the two GHG rows count of each option; the energy and lifecycle sub-terms the scope-1 filter keeps off the rows
-    # (ag_ghg.subterm_row) are in GHG_emissions_split_<yr>.csv
-    ag_man_g_mrj = tools.am_mrj_to_xr(data, {
-        am: ag_ghg.side_of_parts(parts, ag_ghg.AG_MAN_GHG_SUBTERMS[am], 'AG') + ag_ghg.side_of_parts(parts, ag_ghg.AG_MAN_GHG_SUBTERMS[am], 'LULUCF')
-        for am, parts in ag_ghg.get_agricultural_management_ghg_matrices(data, yr_idx, separate=True).items()})
-
-    xr_ghg_ag_man = ag_man_dvar_mrj * ag_man_g_mrj
-    xr_ghg_ag_man = add_all(xr_ghg_ag_man, ['lm', 'lu', 'am'])
-
-    ghg_am_df, ghg_am_df_AUS = to_region_and_aus_df(xr_ghg_ag_man, ['am', 'lm', 'lu'], yr_cal, region_levels=['region_state', 'region_NRM'])
-    (ghg_am_df
+    # ── Ag-management: each share x what the two GHG rows count of its option (the energy and lifecycle sub-terms
+    #    the scope-1 filter keeps off the rows, ag_ghg.subterm_row, are in GHG_emissions_split_<yr>.csv) ──
+    am_parts = ag_ghg.get_agricultural_management_ghg_matrices(data, yr_idx, separate=True)
+    am = entries.am_shares(data, yr_cal)
+    am_coefficient = np.zeros(am.cell.size, np.float32)
+    for am_idx, option in enumerate(data.AG_MAN_DESC):
+        coefficients = (                                             # (lm, cell, the option's land uses)
+            ag_ghg.side_of_parts(am_parts[option], ag_ghg.AG_MAN_GHG_SUBTERMS[option], 'AG')
+            + ag_ghg.side_of_parts(am_parts[option], ag_ghg.AG_MAN_GHG_SUBTERMS[option], 'LULUCF')
+        )
+        column_of_lu = np.full(data.N_AG_LUS, -1)
+        column_of_lu[[data.DESC2AGLU[lu] for lu in data.AG_MAN_LU_DESC[option]]] = np.arange(len(data.AG_MAN_LU_DESC[option]))
+        on = am.codes['am'] == am_idx
+        am_coefficient[on] = coefficients[am.codes['lm'][on], am.cell[on], column_of_lu[am.codes['lu'][on]]]
+    ghg_am = am._replace(value=am.value * am_coefficient)
+    am_table = entries.region_table(ghg_am, data, yr_cal, all_dims=['am', 'lm', 'lu'])
+    (
+        am_table
         .rename(columns={'Value': 'Value (t CO2e)', 'lu': 'Land-use', 'lm': 'Water_supply', 'am': 'Agricultural Management Type'})
         .assign(Type='Agricultural Management')
-        .infer_objects(copy=False)
         .replace({'dry': 'Dryland', 'irr': 'Irrigated'})
-        .query('abs(`Value (t CO2e)`) > 1e-3')
-        .to_csv(Path(path) / f'GHG_emissions_separate_agricultural_management_{yr_cal}.csv', index=False))
-
-    valid_am_ghg_layers = pd.MultiIndex.from_frame(ghg_am_df_AUS[['am', 'lm', 'lu']]).sort_values()
-    if ghg_am_df_AUS['Value'].abs().sum() < 1e-3:
-        valid_layers_stack_am_ghg = xr.DataArray(
-            np.zeros((1, 1, 1, data.NCELLS), dtype=np.float32),
-            dims=['am', 'lm', 'lu', 'cell'],
-            coords={'am': ['ALL'], 'lm': ['ALL'], 'lu': ['ALL'], 'cell': range(data.NCELLS)}
-        ).stack(layer=['am', 'lm', 'lu'])
+        .to_csv(path / f'GHG_emissions_separate_agricultural_management_{yr_cal}.csv', index=False)
+    )
+    if am_table.query('region == "AUSTRALIA"').empty:
+        save_layers(
+            pd.MultiIndex.from_tuples([('ALL', 'ALL', 'ALL')], names=['am', 'lm', 'lu']),
+            [np.zeros(data.NCELLS, np.float32)],
+            data.NCELLS,
+            path / f'xr_GHG_ag_management_{yr_cal}.nc',
+        )
     else:
-        valid_layers_stack_am_ghg = xr_ghg_ag_man.stack(layer=['am', 'lm', 'lu']).sel(layer=valid_am_ghg_layers).drop_vars(['region_state', 'region_NRM'], errors='ignore').compute()
-    save2nc(valid_layers_stack_am_ghg, Path(path) / f'xr_GHG_ag_management_{yr_cal}.nc')
+        valid = entries.australia_layers(am_table, ['am', 'lm', 'lu'])
+        save_layers(
+            valid,
+            entries.layers(ghg_am, valid, data.NCELLS),
+            data.NCELLS,
+            path / f'xr_GHG_ag_management_{yr_cal}.nc',
+        )
 
-    # ==================== Transition Penalty ====================
-
-    transition_magnitudes = []
+    # ── Transition (not the base year): the emissions the solver's GHG row charged, Σ over sources of each
+    #    component x the source's moved share D, on the target (lm, lu) of each move; only the moved cells are
+    #    computed. One-off over the step: divided by the year gap ──
+    transition_cell_total = np.zeros(data.NCELLS)
     if yr_cal != data.YR_CAL_BASE:
-        simulated_year_list = sorted(list(data.lumaps.keys()))
-        yr_idx_sim = simulated_year_list.index(yr_cal)
-        yr_cal_sim_pre = simulated_year_list[yr_idx_sim - 1]
-
-        # TRUE transition GHG: Σ_src ghg_leaf[src]·D[src] — the exact source-keyed emissions the
-        # solver's GHG constraint charged (Σ flow_ghg·D), scattered onto the target [Type, lm, cell, lu]
-        # axes. Already absolute t CO2e — NO dvar multiplication downstream.
-        mj_cell_map  = ag_transitions.get_base_dvar_mj_cell_map(data, yr_cal_sim_pre)
-        dvar_D_ag2ag = data.delta_dvars_ag2ag[yr_cal]   # always present for a solved year
-        ghg_t_paid = {}   # {Type: dense (NLMS, NCELLS, N_AG_LUS) of t CO2e on [to_m, r, to_j]}
-        for (from_m, from_j), cell_idx in mj_cell_map.items():
-            ghg_leaves = ag_ghg.get_ghg_transition_emissions(data, from_m, from_j, cell_idx, separate=True)
-            D = dvar_D_ag2ag[(from_m, from_j)]
-            for ghg_type, ghg_arr in ghg_leaves.items():
-                paid = ghg_t_paid.setdefault(
-                    ghg_type, np.zeros((data.NLMS, data.NCELLS, data.N_AG_LUS), dtype=np.float32))
-                paid[:, cell_idx, :] += ghg_arr * D
-
-        ghg_t_smrj = xr.DataArray(
-            np.stack(list(ghg_t_paid.values()), axis=0).astype(np.float32),
-            dims=['Type', 'lm', 'cell', 'lu'],
-            coords={
-                'Type': list(ghg_t_paid.keys()),
+        simulated_years = sorted(data.lumaps)
+        yr_cal_sim_pre = simulated_years[simulated_years.index(yr_cal) - 1]
+        gap = get_year_gap(data, yr_cal)
+        types, parts = [], []                                        # (Type, lm, lu, cell, t CO2e a year)
+        for (from_m, from_j), source_cells in ag_transitions.get_base_dvar_mj_cell_map(data, yr_cal_sim_pre).items():
+            moved_share = data.delta_dvars_ag2ag[yr_cal][(from_m, from_j)]                # (lm, source cell, lu)
+            to_m, local, to_j = np.nonzero(moved_share)
+            if local.size == 0:
+                continue
+            moved_local = np.unique(local)
+            components = ag_ghg.get_ghg_transition_emissions(data, from_m, from_j, source_cells[moved_local], separate=True)
+            moved_position = np.searchsorted(moved_local, local)
+            for component, emissions in components.items():        # (lm, moved cell, lu)
+                if component not in types:
+                    types.append(component)
+                parts.append((
+                    np.full(local.size, types.index(component)),
+                    to_m,
+                    to_j,
+                    source_cells[local],
+                    emissions[to_m, moved_position, to_j] * moved_share[to_m, local, to_j] / gap,
+                ))
+        transition_type, lm, lu, cell, value = (
+            (np.concatenate(field) for field in zip(*parts)) if parts
+            else (np.zeros(0, np.int64),) * 4 + (np.zeros(0),)
+        )
+        ghg_transition = entries.Entries(
+            labels={
+                'Type': types,
                 'lm': data.LANDMANS,
-                'cell': range(data.NCELLS),
-                'lu': data.AGRICULTURAL_LANDUSES
-            }
-        ).assign_coords(region_state=('cell', data.REGION_STATE_NAME),
-                        region_NRM=('cell', data.REGION_NRM_NAME))
-        ghg_t_smrj = ghg_t_smrj / gap
-
-        # The annualised total must equal the GHG row's transition term (stored by simulation.store_solution), to float32
+                'lu': data.AGRICULTURAL_LANDUSES,
+            },
+            codes={
+                'Type': transition_type,
+                'lm': lm,
+                'lu': lu,
+            },
+            cell=cell,
+            value=value.astype(np.float32),
+        )
+        # The annual total must equal the GHG row's transition term (stored by simulation.store_solution) to float32
         # precision: store_solution sums it as a float32 np.dot, which drifts from this float64 total by up to 2.7e-4
         # relative at RES1 (T150 2020, 2026-11-01), so the tolerance is 1e-3
-        row_total = data.prod_data.get(yr_cal, {}).get('GHG_TRANSITION')
-        if row_total is not None:
-            out_total = float(ghg_t_smrj.sum(dtype=np.float64))
-            if abs(out_total - row_total) > 1e-3 * max(abs(row_total), 1.0):
-                raise ValueError(f"Transition GHG {yr_cal}: output total {out_total:.6g} t CO2e != GHG row term {row_total:.6g} t CO2e")
-        else:
-            print(f"WARNING: transition GHG {yr_cal}: no stored GHG row term (older checkpoint), output total not checked", flush=True)
+        row_total = data.prod_data[yr_cal]['GHG_TRANSITION']
+        out_total = float(value.sum())
+        if abs(out_total - row_total) > 1e-3 * max(abs(row_total), 1.0):
+            raise ValueError(f"Transition GHG {yr_cal}: output total {out_total:.6g} t CO2e != GHG row term {row_total:.6g} t CO2e")
 
-        xr_ghg_transition = add_all(ghg_t_smrj, ['lm', 'Type'])
-
-        ghg_trans_df, ghg_trans_df_AUS = to_region_and_aus_df(xr_ghg_transition, ['Type', 'lm', 'lu'], yr_cal, region_levels=['region_state', 'region_NRM'])
-        (ghg_trans_df
+        transition_table = entries.region_table(ghg_transition, data, yr_cal, all_dims=['Type', 'lm'])
+        (
+            transition_table
             .rename(columns={'Value': 'Value (t CO2e)', 'lu': 'Land-use', 'lm': 'Water_supply'})
-            .infer_objects(copy=False)
             .replace({'dry': 'Dryland', 'irr': 'Irrigated'})
-            .query('abs(`Value (t CO2e)`) > 1e-3')
-            .to_csv(Path(path) / f'GHG_emissions_separate_transition_penalty_{yr_cal}.csv', index=False))
+            .to_csv(path / f'GHG_emissions_separate_transition_penalty_{yr_cal}.csv', index=False)
+        )
+        valid = entries.australia_layers(transition_table, ['Type', 'lm', 'lu'])
+        save_layers(
+            valid,
+            entries.layers(ghg_transition, valid, data.NCELLS),
+            data.NCELLS,
+            path / f'xr_transition_GHG_{yr_cal}.nc',
+        )
+        transition_cell_total = entries.cell_total(ghg_transition, data.NCELLS)
 
-        valid_transition_layers = pd.MultiIndex.from_frame(ghg_trans_df_AUS[['Type', 'lm', 'lu']]).sort_values()
-        transition_valid_layers = xr_ghg_transition.stack(layer=['Type', 'lm', 'lu']).sel(layer=valid_transition_layers).drop_vars(['region_state', 'region_NRM'], errors='ignore').compute()
-        save2nc(transition_valid_layers, Path(path) / f'xr_transition_GHG_{yr_cal}.nc')
-        transition_magnitudes = get_mag(transition_valid_layers)
+    # ── Sum: every cell's total per block (transition folded into ag), and over the blocks ──
+    block_totals = [
+        entries.cell_total(ghg_ag, data.NCELLS) + transition_cell_total,
+        entries.cell_total(ghg_am, data.NCELLS),
+        entries.cell_total(ghg_non_ag, data.NCELLS),
+    ]
+    save_layers(
+        pd.MultiIndex.from_tuples([('ALL',), ('ag',), ('ag-man',), ('non-ag',)], names=['Type']),
+        [total.astype(np.float32) for total in [sum(block_totals), *block_totals]],
+        data.NCELLS,
+        path / f'xr_GHG_sum_{yr_cal}.nc',
+    )
 
-    # ==================== Sum (Ag + Am + NonAg + Transition) ====================
-
-    # Ag: sum over GHG_source to remove source dim → (lm=['dry','irr'], lu, cell)
-    ag_lus = [l for l in ghg_e.coords['lu'].values if l != 'ALL']
-    ghg_sources = [s for s in ghg_e.coords['GHG_source'].values if s != 'ALL']
-    ghg_pre_ag = ghg_e.sel(lm=['dry', 'irr'], GHG_source=ghg_sources, lu=ag_lus).sum('GHG_source')
-
-    # Am: sum over am dim → (lm=['dry','irr'], lu, cell); same lu coords as Ag
-    am_types = [a for a in xr_ghg_ag_man.coords['am'].values if a != 'ALL']
-    ghg_pre_am = (xr_ghg_ag_man.sel(am=am_types, lm=['dry', 'irr'], lu=ag_lus).sum('am')
-                  if am_types else xr.zeros_like(ghg_pre_ag))
-
-    # NonAg: no water dim — assign lm='dry', fill lm='irr' with 0 → (lm=['dry','irr'], lu, cell)
-    non_ag_lus = [l for l in xr_ghg_non_ag.coords['lu'].values if l != 'ALL']
-    ghg_pre_nonag = (xr_ghg_non_ag.sel(lu=non_ag_lus)
-                     .expand_dims('lm').assign_coords(lm=['dry'])
-                     .reindex(lm=['dry', 'irr'], fill_value=0))
-
-    # Transition: dims are (Type, lm, cell, lu) — lm/lu are already destination water/lu.
-    # Sum over Type (other dim) → (lm=['dry','irr'], lu, cell). Zero for base year.
-    if yr_cal != data.YR_CAL_BASE:
-        trans_types = [t for t in xr_ghg_transition.coords['Type'].values if t != 'ALL']
-        ghg_pre_transition = xr_ghg_transition.sel(Type=trans_types, lm=['dry', 'irr'], lu=ag_lus).sum('Type')
-    else:
-        ghg_pre_transition = xr.zeros_like(ghg_pre_ag)
-
-    # Build by Type (ag / ag-man / non-ag), fold transition into ag, then add ALL
-    sum_ghg_ag = (ghg_pre_ag + ghg_pre_transition).sum(['lm', 'lu']).expand_dims({'Type': ['ag']})
-    sum_ghg_am = ghg_pre_am.sum(['lm', 'lu']).expand_dims({'Type': ['ag-man']})
-    sum_ghg_nonag = ghg_pre_nonag.sum(['lm', 'lu']).expand_dims({'Type': ['non-ag']})
-
-    sum_ghg = xr.concat([sum_ghg_ag, sum_ghg_am, sum_ghg_nonag], dim='Type')
-    sum_ghg = add_all(sum_ghg, dims=['Type'])
-
-    sum_ghg_stack = sum_ghg.stack(layer=['Type']).drop_vars(['region_state', 'region_NRM'], errors='ignore').compute()
-    save2nc(sum_ghg_stack, Path(path) / f'xr_GHG_sum_{yr_cal}.nc')
-
-    magnitudes = {
-        'ghg_emission': {
-            'ag':         get_mag(valid_layers_stack_ghg),
-            'non_ag':     get_mag(xr_ghg_non_ag_cat),
-            'ag_man':     get_mag(valid_layers_stack_am_ghg),
-            'transition': transition_magnitudes,
-            'sum':        get_mag(sum_ghg_stack),
-        }
-    }
-    return (f"GHG emissions written for year {yr_cal}", magnitudes)
-
-
-
+    return f"GHG emissions written for year {yr_cal}"
 
 
 # ── Water ────────────────────────────────────────────────────────────────────
