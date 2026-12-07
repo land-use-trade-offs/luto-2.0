@@ -219,17 +219,33 @@ window.MapCells = (() => {
         return indexPromises[name];
     };
 
-    const hasData = (leaf) => !!(leaf?.cells_b64 || leaf?.tif_b64);
+    const hasData = (leaf) => !!(leaf?.cells_b64 || leaf?.sparse_b64 || leaf?.tif_b64);
+
+    // A sparse leaf (create_report_layers.map2cells) lists only the cells whose byte is not 0: their count n (uint32),
+    // the gap from the previous one (uint32 x n, the first from cell 0), then their bytes (int8 x n). Laid out over
+    // every cell, it is the dense vector of a float layer.
+    const expand = (buffer, ncells) => {
+        const n = new Uint32Array(buffer, 0, 1)[0];
+        const gaps = new Uint32Array(buffer, 4, n);
+        const bytes = new Int8Array(buffer, 4 + 4 * n, n);
+        const cells = new Int8Array(ncells);
+        let cell = 0;
+        for (let i = 0; i < n; i++) {
+            cell += gaps[i];
+            cells[cell] = bytes[i];
+        }
+        return cells;
+    };
 
     const decode = async (leaf) => {
         if (leaf.tif_b64) {
             const bytes = Uint8Array.from(atob(leaf.tif_b64), char => char.charCodeAt(0));
             return parseGeoraster(bytes.buffer);
         }
-        const [grid, buffer] = await Promise.all([loadIndex(leaf.cellIndex), inflate(leaf.cells_b64)]);
+        const [grid, buffer] = await Promise.all([loadIndex(leaf.cellIndex), inflate(leaf.cells_b64 ?? leaf.sparse_b64)]);
         const { width, height, index, levels, nodata } = grid;
         const isInt = leaf.intOrFloat === 'int';
-        const cells = isInt ? new Int16Array(buffer) : new Int8Array(buffer);
+        const cells = leaf.sparse_b64 ? expand(buffer, grid.ncells) : isInt ? new Int16Array(buffer) : new Int8Array(buffer);
         const band = isInt ? new Int16Array(width * height) : new Float32Array(width * height);
         const [low, high] = leaf.raw_min_max ?? [0, 1];
         for (let pixel = 0; pixel < band.length; pixel++) {

@@ -80,7 +80,7 @@ def write_geotiff_index(flat_data: dict, dim_names: list, prefix: str) -> None:
     combo_map: dict = {}
     for tp, data in flat_data.items():
         combo = tp[:-1]
-        combo_map[combo] = {k: v for k, v in data.items() if k != 'cells_b64'}
+        combo_map[combo] = {k: v for k, v in data.items() if k not in ('cells_b64', 'sparse_b64')}
 
     tree = build_tree(list(combo_map.keys()))
     combo_attrs = {
@@ -117,7 +117,9 @@ def write_split_by_combo_geotiff(flat_data: dict, dim_names: list, prefix: str, 
 
     for combo, year_data in combos.items():
         # `collapse_years`: a layer whose cells are the same in every year is stored once, under 'ALL'
-        if collapse_years and len(year_data) > 1 and len({leaf['cells_b64'] for leaf in year_data.values()}) == 1:
+        # a leaf holds its cells in one of two forms (map2cells): cells_b64 or sparse_b64
+        packed = [leaf['cells_b64'] if 'cells_b64' in leaf else leaf['sparse_b64'] for leaf in year_data.values()]
+        if collapse_years and len(year_data) > 1 and len(set(packed)) == 1:
             year_data = {'ALL': next(iter(year_data.values()))}
         var_suffix = '__'.join(safe_key(v) for v in combo)
         js_filename = f'{base_name}__{var_suffix}.js'
@@ -131,6 +133,7 @@ def write_split_by_combo_geotiff(flat_data: dict, dim_names: list, prefix: str, 
 
 
 
+SPARSE_SHARE = 0.01                         # a float layer with fewer cells than this share holding a value is packed sparse (map2cells)
 #: A cell of a float layer is stored as one signed byte: 0 = no value, ±1 … ±CELL_LEVELS = the value as a share of
 #: the layer's own range (the positive side of `raw_min_max[1]`, the negative side of `raw_min_max[0]`), a value
 #: beyond the range clipped to it; CELL_NODATA = not a number (drawn transparent).
@@ -158,7 +161,12 @@ def map2cells(
                                     restores value = byte / CELL_LEVELS x raw_min_max[side], to within one level
                                     (0.8 % of the range). Float layers are divided by the cell's real area (ha)
                                     first unless `per_ha` is False.
-    Returns (hierarchy_tp, the deflated bytes, the layer's display attrs).
+    A float layer is stored in one of two forms (2026-12-08; most GBF species layers are near-empty), sparse when
+    fewer than SPARSE_SHARE of its cells hold a value (counted, so the cells are compressed once):
+      cells_b64    every cell, as above
+      sparse_b64   only the cells whose byte is not 0: their count n (uint32), the gap from the previous one (uint32 x n,
+                   the first from cell 0), then their bytes (int8 x n); a cell not listed is 0 (no value)
+    Returns (hierarchy_tp, leaf): leaf = {'cells_b64' or 'sparse_b64': the deflated bytes in base64, **display attrs}.
     """
     src_vals = np.asarray(arr_sel.values, dtype=np.float32)
 
@@ -196,7 +204,16 @@ def map2cells(
                  'min_max':     list(min_max),
                  'raw_min_max': [float(f'{low:.6g}'), float(f'{high:.6g}')]}
 
-    return hierarchy_tp, zlib.compress(cells.tobytes(), 6), attrs
+    listed = np.flatnonzero(cells) if not isInt else None
+    if isInt or listed.size >= cells.size * SPARSE_SHARE:
+        return hierarchy_tp, {'cells_b64': base64.b64encode(zlib.compress(cells.tobytes(), 6)).decode(), **attrs}
+    sparse = zlib.compress(
+        np.array([listed.size], dtype='<u4').tobytes()
+        + np.diff(listed, prepend=0).astype('<u4').tobytes()
+        + cells[listed].tobytes(),
+        6,
+    )
+    return hierarchy_tp, {'sparse_b64': base64.b64encode(sparse).decode(), **attrs}
 
 
 
@@ -222,12 +239,11 @@ def write_cell_index(index_merc: np.ndarray, geo_meta_merc: dict, save_dir: str,
 
 
 def build_year_meta(year: int, base_dir: str) -> tuple:
-    """Build EPSG:3857 raster metadata for one simulation year.
+    """The EPSG:3857 raster of cell numbers of one year (write_cell_index): reprojected once per report, not per layer.
 
-    Returns (index_merc, geo_meta_merc, real_area_1d):
+    Returns (index_merc, geo_meta_merc):
       index_merc    — (H, W) int32; cell index ≥0, -1 = nodata
       geo_meta_merc — rasterio write kwargs for the reprojected grid
-      real_area_1d  — 1D float32[cell] ha per cell, or None if file missing
     """
     ds_template = Path(base_dir) / f'xr_map_template_{year}.nc'
     with xr.load_dataset(ds_template) as ds:
@@ -241,7 +257,6 @@ def build_year_meta(year: int, base_dir: str) -> tuple:
             .rio.write_crs(crs)
             .rio.reproject('EPSG:3857', nodata=-1.0)
         )
-
     index_merc = np.round(rxr_merc.values).astype(np.int32)
     geo_meta_merc = {
         'driver': 'GTiff', 'count': 1,
@@ -251,15 +266,13 @@ def build_year_meta(year: int, base_dir: str) -> tuple:
         'height':    int(rxr_merc.shape[-2]),
         'nodata':    -9999.0, 'compress': 'deflate', 'predictor': 2,
     }
+    return index_merc, geo_meta_merc
 
-    real_area_path = Path(base_dir) / f'xr_area_real_area_ha_{year}.nc'
-    real_area_1d = None
-    if Path(real_area_path).exists():
-        with xr.open_dataset(real_area_path) as ra_ds:
-            real_area_1d = ra_ds['data'].values.squeeze().astype(np.float32)
 
-    return index_merc, geo_meta_merc, real_area_1d
-
+def read_real_area(year: int, base_dir: str) -> np.ndarray:
+    """The area (ha) of every cell in `year` (out_<year>/xr_area_real_area_ha_<year>.nc): a per-ha map divides by it."""
+    with xr.open_dataset(Path(base_dir) / f'xr_area_real_area_ha_{year}.nc') as ds:
+        return ds['data'].values.squeeze().astype(np.float32)
 
 
 def get_map2json(
@@ -316,11 +329,13 @@ def get_map2json(
     flat_data: dict = {}
     tasks: list = []
     dim_names: list = []
+    real_areas: dict = {}                                       # year -> the real area of its cells
 
     # Accumulate all (year × layer) tasks across every file before launching workers.
     # This keeps all workers busy across years instead of going idle between year files.
     for _, row in files_df.iterrows():
-        xr_arr = cfxr.decode_compress_to_multi_index(xr.open_dataset(row['path'], chunks={}), 'layer')['data']
+        # opened lazily without dask: a layer read is one chunk (dask's graph made it 5x slower, 2026-12-08)
+        xr_arr = cfxr.decode_compress_to_multi_index(xr.open_dataset(row['path']), 'layer')['data']
         valid_layers = xr_arr['layer'].to_index().to_frame().to_dict(orient='records')
 
         if len(valid_layers) == 0:
@@ -328,7 +343,9 @@ def get_map2json(
             continue
 
         dim_names = list(rename_reorder_hierarchy(valid_layers[0]).keys())
-        index_merc, geo_meta_merc, real_area_1d = build_year_meta(int(row['Year']), Path(row['path']).parent)
+        if int(row['Year']) not in real_areas:
+            real_areas[int(row['Year'])] = read_real_area(int(row['Year']), Path(row['path']).parent)
+        real_area_1d = real_areas[int(row['Year'])]
 
         # GBF NRM-mode layers carry an is_selected coord marking which cells belong to the
         # selected NRM region; prebuilt once per file rather than reconstructed per layer.
@@ -365,10 +382,8 @@ def get_map2json(
     # threads: map2cells is NumPy + Rasterio (both release the GIL), so threads get true
     # parallelism with zero pickling cost. Standard layers have few tasks (2–30 per file),
     # so heap-allocator contention between threads is negligible.
-    for hierarchy_tp, cell_bytes, attrs in Parallel(
-        n_jobs=workers, prefer='threads'
-    )(tasks):
-        flat_data[hierarchy_tp] = {'cells_b64': base64.b64encode(cell_bytes).decode(), **attrs}
+    for hierarchy_tp, leaf in Parallel(n_jobs=workers, prefer='threads')(tasks):
+        flat_data[hierarchy_tp] = leaf
 
     write_split_by_combo_geotiff(flat_data, dim_names, prefix, collapse_years)
         
@@ -404,7 +419,7 @@ def get_lumap_group_layers(dvar_ag: pd.DataFrame, dvar_nonag: pd.DataFrame, save
     shares: dict = {}                                           # year -> legend name -> 1D share of the cell
     for files_df, sel_all in [(dvar_ag, {'lm': 'ALL'}), (dvar_nonag, {})]:
         for _, row in files_df.iterrows():
-            xr_arr = cfxr.decode_compress_to_multi_index(xr.open_dataset(row['path'], chunks={}), 'layer')['data']
+            xr_arr = cfxr.decode_compress_to_multi_index(xr.open_dataset(row['path']), 'layer')['data']
             year_shares = shares.setdefault(int(row['Year']), {})
             for sel in xr_arr['layer'].to_index().to_frame().to_dict(orient='records'):
                 if sel['lu'] == 'ALL' or any(sel[dim] != value for dim, value in sel_all.items()):
@@ -426,9 +441,9 @@ def get_lumap_group_layers(dvar_ag: pd.DataFrame, dvar_nonag: pd.DataFrame, save
         zeros = np.zeros_like(next(iter(year_shares.values())))
         for name in enabled:
             values = year_shares.get(name, zeros)
-            hierarchy_tp, cell_bytes, attrs = map2cells(
+            hierarchy_tp, leaf = map2cells(
                 xr.DataArray(values, dims=('cell',)), False, (name, year), (0, 1), None, None, per_ha=False)
-            flat_data[hierarchy_tp] = {'cells_b64': base64.b64encode(cell_bytes).decode(), **attrs, 'empty': not bool(np.any(values > 0))}
+            flat_data[hierarchy_tp] = {**leaf, 'empty': not bool(np.any(values > 0))}
 
     if flat_data:
         write_split_by_combo_geotiff(flat_data, ['lu'], save_path.removesuffix('.js'))
@@ -448,7 +463,7 @@ def get_map2json_items(
 
       <save_dir>/<safe item>.js   window["<var_prefix>__<safe item>"] = {
                                       tree:   {category: the item's combo tree (as an index's tree)},
-                                      layers: {category: {combo: {year: {cells_b64, intOrFloat, min_max, raw_min_max}}}},
+                                      layers: {category: {combo: {year: leaf (map2cells)}}},
                                   }
       <save_dir>/index.js         window["<var_prefix>__index"] = {items: {item: safe item}, dims: {category: [dims]}}
 
@@ -469,7 +484,7 @@ def get_map2json_items(
     dims: dict = {}
     for category, files_df in files_by_category.items():
         for _, row in files_df.iterrows():
-            data = cfxr.decode_compress_to_multi_index(xr.open_dataset(row['path'], chunks={}), 'layer')['data'].transpose('layer', 'cell')
+            data = cfxr.decode_compress_to_multi_index(xr.open_dataset(row['path']), 'layer')['data'].transpose('layer', 'cell')
             labels = data['layer'].to_index()
             by_item: dict = {}
             for position, label in enumerate(labels):
@@ -480,7 +495,7 @@ def get_map2json_items(
                 {'is_selected': ('cell', np.asarray(data['is_selected'].values, dtype=bool))}
                 if 'is_selected' in data.coords else None
             )
-            real_area_1d = build_year_meta(int(row['Year']), Path(row['path']).parent)[2]
+            real_area_1d = read_real_area(int(row['Year']), Path(row['path']).parent)
             opened.append((category, int(row['Year']), data, by_item, is_selected, real_area_1d))
 
     # ── One item at a time ──
@@ -500,14 +515,14 @@ def get_map2json_items(
                 ))
         content: dict = {'tree': {}, 'layers': {}}
         combos: dict = {}
-        for hierarchy_tp, cell_bytes, attrs in Parallel(n_jobs=workers, prefer='threads')(tasks):
+        for hierarchy_tp, leaf in Parallel(n_jobs=workers, prefer='threads')(tasks):
             category, combo, year = hierarchy_tp[0], hierarchy_tp[1:-1], hierarchy_tp[-1]
             combos.setdefault(category, {})[combo] = None
             (
                 content['layers']
                 .setdefault(category, {})
                 .setdefault('__'.join(safe_key(value) for value in combo), {})
-            )[year] = {'cells_b64': base64.b64encode(cell_bytes).decode(), **attrs}
+            )[year] = leaf
         content['tree'] = {category: build_tree(list(category_combos)) for category, category_combos in combos.items()}
         var_name = f'{var_prefix}__{safe_key(item)}'
         with open(Path(save_dir) / f'{safe_key(item)}.js', 'w') as f:
@@ -582,7 +597,7 @@ def save_input_layers(raw_dir: str, save_dir: str):
     files['Year'] = files['Year'].astype(int)
 
     first_template = files.query('base_name == "xr_map_template"').sort_values('Year').iloc[0]
-    index_merc, geo_meta_merc, _ = build_year_meta(int(first_template['Year']), Path(first_template['path']).parent)
+    index_merc, geo_meta_merc = build_year_meta(int(first_template['Year']), Path(first_template['path']).parent)
     write_cell_index(index_merc, geo_meta_merc, f'{save_dir}/map_layers', name='map_input_cell_index')
 
     # One theme at a time: with every option a theme holds thousands of layers
@@ -666,7 +681,7 @@ def save_report_layer(raw_data_dir: str):
     ####################################################
     # Every layer is a 1D vector of cells (map2cells); the browser paints it through this one raster.
     first_template = files.query('base_name == "xr_map_template"').sort_values('Year').iloc[0]
-    index_merc, geo_meta_merc, _ = build_year_meta(int(first_template['Year']), Path(first_template['path']).parent)
+    index_merc, geo_meta_merc = build_year_meta(int(first_template['Year']), Path(first_template['path']).parent)
     write_cell_index(index_merc, geo_meta_merc, f'{SAVE_DIR}/map_layers')
     print('│   ├── Cell index raster saved.')
     

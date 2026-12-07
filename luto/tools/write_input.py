@@ -1168,8 +1168,8 @@ SPECIES_PER_FILE = 100                      # the items of a set that share a fi
 def species_leaf(values, high) -> dict:
     """One species layer as the report reads a map layer (create_report_layers.map2cells: one byte per cell, the
     value as a share of `high`)."""
-    _, cell_bytes, attrs = map2cells(xr.DataArray(np.asarray(values, dtype=np.float32), dims=('cell',)), False, (), (0.0, float(high)), None, None, per_ha=False)
-    return {'cells_b64': base64.b64encode(cell_bytes).decode(), **attrs}
+    _, leaf = map2cells(xr.DataArray(np.asarray(values, dtype=np.float32), dims=('cell',)), False, (), (0.0, float(high)), None, None, per_ha=False)
+    return leaf
 
 
 def write_species_files(save_dir, set_dir, variant, leaves):
