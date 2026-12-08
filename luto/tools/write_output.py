@@ -717,11 +717,11 @@ def write_dvar_and_mosaic_map(data: Data, yr_cal: int, path: str | Path) -> str:
 
     def save_dvar_layers(candidates, mosaic, shares, save_path):
         """Save the layers of `candidates` that hold a value, in their order: a layer in `mosaic` ({layer: row}) is
-        that row (kept if a cell has a code), any other the shares at its labels ('ALL' = summed over the dim; kept if
-        it has an entry)."""
+        that row, always kept (the area and quantity writers read it; all NaN when no cell holds a share, as the base
+        year's non-ag), any other the shares at its labels ('ALL' = summed over the dim; kept if it has an entry)."""
         from_shares = candidates[[layer not in mosaic for layer in candidates]]
         share_has_entry = dict(zip(from_shares, (at.size > 0 for at in entries.layer_entries(shares, from_shares))))
-        holds_value = [np.isfinite(mosaic[layer]).any() if layer in mosaic else share_has_entry[layer] for layer in candidates]
+        holds_value = [layer in mosaic or share_has_entry[layer] for layer in candidates]
         kept = candidates[np.array(holds_value, dtype=bool)]
         share_layers = entries.layers(shares, kept[[layer not in mosaic for layer in kept]], data.NCELLS)
         save_layers(
