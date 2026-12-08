@@ -361,6 +361,11 @@ def region_table(
     of `all_dims` (and every combination of them), the AUSTRALIA rows first in each level when `australia`; a row is
     kept when Value != 0. AUSTRALIA sums the region rows. Columns: the dims, Year, region, Value, region_level.
 
+    A level with no row (the base year: no transition, no non-ag; a year without a flow) gets two zero rows, at
+    AUSTRALIA (water: its first region): every dim of `all_dims` 'ALL' and the others at their first label, and every
+    dim at its first label ('ALL' for a dim without labels: the type dim of a flow set without a flow). The report's
+    readers need a row to group and pivot (the dense writers wrote such rows).
+
     levels: {level name: each cell's region name}; not given, the two levels of REGION_LEVELS (state, NRM) that every
     table but water's carries (water's tables are per watershed region, or per NRM, and have no AUSTRALIA rows).
 
@@ -398,6 +403,19 @@ def region_table(
             .query('Value != 0')
         )
         columns = dims + ['Year', 'region', 'Value', 'region_level']
+        if region_rows.empty:
+            first_label = {dim: entries.labels[dim][0] if entries.labels[dim] else 'ALL' for dim in dims}   # no label: a flow set's type dim without a flow
+            zero = pd.DataFrame([
+                {dim: 'ALL' if dim in all_dims else first_label[dim] for dim in dims},
+                first_label,
+            ]).drop_duplicates().assign(                                     # no dim in all_dims: the two rows are one
+                Year=yr_cal,
+                region='AUSTRALIA' if australia else region_names[0],
+                Value=0.0,
+                region_level=level,
+            )
+            frames.append(zero[columns])
+            continue
         if australia:
             frames.append(australia_rows[columns])
         frames.append(region_rows[columns])
@@ -405,9 +423,10 @@ def region_table(
 
 
 def australia_layers(table: pd.DataFrame, dims: list) -> pd.MultiIndex:
-    """The layers a map file keeps: the (dims) of the table's AUSTRALIA rows of its first region level, sorted."""
+    """The layers a map file keeps: the (dims) of the table's AUSTRALIA rows of its first region level, sorted. A row
+    of 0 is region_table's zero row of an empty table (every other row is non-zero): no layer."""
     first_level = next(iter(REGION_LEVELS))
-    rows = table[(table['region'] == 'AUSTRALIA') & (table['region_level'] == first_level)]
+    rows = table[(table['region'] == 'AUSTRALIA') & (table['region_level'] == first_level) & (table['Value'] != 0)]
     return pd.MultiIndex.from_frame(rows[dims]).sort_values()
 
 

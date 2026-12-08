@@ -304,7 +304,7 @@ def pack_file_layers(path: str, year: int, layers: list, per_ha: bool, min_layer
             layer_arr = xr_arr.sel(**sel)
             layer_arr = layer_arr.sum([dim for dim in layer_arr.dims if dim != 'cell'])
             vals = np.asarray(layer_arr.values).reshape(-1)
-            if min_layer_total is not None and not isInt and abs(np.nansum(vals)) <= min_layer_total:
+            if min_layer_total is not None and not isInt and abs(np.nansum(vals)) <= min_layer_total and set(sel.values()) != {'ALL'}:
                 continue
             _, leaf = map2cells(
                 xr.DataArray(vals, dims=('cell',), coords=is_selected_coords), isInt, hierarchy_tp, magnitude, legend_key, real_area_1d, per_ha,

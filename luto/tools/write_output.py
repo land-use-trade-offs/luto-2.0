@@ -864,9 +864,9 @@ def write_dvar_area(data: Data, yr_cal: int, path: str | Path) -> str:
     )
 
     # ── Non-agricultural layers: the mosaic, then the layers with an AUSTRALIA row; one zero layer when no area ──
-    australia = non_ag_table.query('region == "AUSTRALIA"')
     mosaic_index = pd.MultiIndex.from_tuples([('ALL',)], names=['lu'])
-    if australia.empty:
+    valid = entries.australia_layers(non_ag_table, ['lu'])
+    if valid.empty:
         save_layers(
             mosaic_index,
             [np.zeros(data.NCELLS, np.float32)],
@@ -874,7 +874,6 @@ def write_dvar_area(data: Data, yr_cal: int, path: str | Path) -> str:
             path / f'xr_area_non_agricultural_landuse_{yr_cal}.nc',
         )
     else:
-        valid = entries.australia_layers(non_ag_table, ['lu'])
         save_layers(
             mosaic_index.append(valid),
             chain([mosaic_of(f'xr_dvar_non_ag_{yr_cal}.nc', lu='ALL')], entries.layers(area_non_ag, valid, data.NCELLS)),
@@ -1024,7 +1023,8 @@ def write_quantity(data: Data, yr_cal: int, path: str | Path) -> str:
 
     # ── Non-agricultural layers: the mosaic, then the layers with an AUSTRALIA row; one zero layer when none ──
     mosaic_index = pd.MultiIndex.from_tuples([('ALL',)], names=['Commodity'])
-    if non_ag_table.query('region == "AUSTRALIA"').empty:
+    valid = entries.australia_layers(non_ag_table, ['Commodity'])
+    if valid.empty:                                                   # no non-zero AUSTRALIA row (a zero row is no layer)
         save_layers(
             mosaic_index,
             [np.zeros(data.NCELLS, np.float32)],
@@ -1032,7 +1032,6 @@ def write_quantity(data: Data, yr_cal: int, path: str | Path) -> str:
             path / f'xr_quantities_non_agricultural_{yr_cal}.nc',
         )
     else:
-        valid = entries.australia_layers(non_ag_table, ['Commodity'])
         save_layers(
             mosaic_index.append(valid),
             chain([mosaic_of(f'xr_dvar_non_ag_{yr_cal}.nc', lu='ALL')], entries.layers(production_non_ag, valid, data.NCELLS)),
@@ -1043,7 +1042,8 @@ def write_quantity(data: Data, yr_cal: int, path: str | Path) -> str:
 
     # ── Ag-management layers: the mosaic (am 'ALL') of the lm and commodity with a layer, where the options' production
     #    at that (lm, commodity) is not 0; then the layers with an AUSTRALIA row; one zero layer when none ──
-    if am_table.query('region == "AUSTRALIA"').empty:
+    valid = entries.australia_layers(am_table, ['am', 'lm', 'Commodity'])
+    if valid.empty:                                                   # no non-zero AUSTRALIA row (a zero row is no layer)
         save_layers(
             pd.MultiIndex.from_tuples([('ALL', 'ALL', 'ALL')], names=['am', 'lm', 'Commodity']),
             [np.zeros(data.NCELLS, np.float32)],
@@ -1052,7 +1052,6 @@ def write_quantity(data: Data, yr_cal: int, path: str | Path) -> str:
         )
     else:
         am_mosaic = mosaic_of(f'xr_dvar_am_{yr_cal}.nc', am='ALL', lm='ALL', lu='ALL')
-        valid = entries.australia_layers(am_table, ['am', 'lm', 'Commodity'])
         mosaic_index = pd.MultiIndex.from_tuples(
             [('ALL', lm, commodity)
              for lm in lms if lm in valid.get_level_values('lm')
@@ -1135,7 +1134,8 @@ def write_economics(data: Data, yr_cal: int, path: str | Path) -> str:
             .replace({'dry': 'Dryland', 'irr': 'Irrigated'})
             .to_csv(path / f'economics_{file_name}_{yr_cal}.csv', index=False)
         )
-        if table.query('region == "AUSTRALIA"').empty:
+        valid = entries.australia_layers(table, layer_dims)
+        if valid.empty:                                                   # no non-zero AUSTRALIA row (a zero row is no layer)
             save_layers(
                 pd.MultiIndex.from_tuples([empty_layer], names=layer_dims),
                 [np.zeros(data.NCELLS, np.float32)],
@@ -1143,7 +1143,6 @@ def write_economics(data: Data, yr_cal: int, path: str | Path) -> str:
                 path / f'xr_economics_{file_name}_{yr_cal}.nc',
             )
             return
-        valid = entries.australia_layers(table, layer_dims)
         save_layers(
             valid,
             entries.layers(block, valid, data.NCELLS),
@@ -2116,7 +2115,8 @@ def write_ghg(data: Data, yr_cal: int, path: str | Path) -> str:
         .assign(Type='Non-Agricultural Land-use')
         .to_csv(path / f'GHG_emissions_separate_no_ag_reduction_{yr_cal}.csv', index=False)
     )
-    if non_ag_table.query('region == "AUSTRALIA"').empty:
+    valid = entries.australia_layers(non_ag_table, ['lu'])
+    if valid.empty:                                                   # no non-zero AUSTRALIA row (a zero row is no layer)
         save_layers(
             pd.MultiIndex.from_tuples([('ALL',)], names=['lu']),
             [np.zeros(data.NCELLS, np.float32)],
@@ -2124,7 +2124,6 @@ def write_ghg(data: Data, yr_cal: int, path: str | Path) -> str:
             path / f'xr_GHG_non_ag_{yr_cal}.nc',
         )
     else:
-        valid = entries.australia_layers(non_ag_table, ['lu'])
         save_layers(
             valid,
             entries.layers(ghg_non_ag, valid, data.NCELLS),
@@ -2155,7 +2154,8 @@ def write_ghg(data: Data, yr_cal: int, path: str | Path) -> str:
         .replace({'dry': 'Dryland', 'irr': 'Irrigated'})
         .to_csv(path / f'GHG_emissions_separate_agricultural_management_{yr_cal}.csv', index=False)
     )
-    if am_table.query('region == "AUSTRALIA"').empty:
+    valid = entries.australia_layers(am_table, ['am', 'lm', 'lu'])
+    if valid.empty:                                                   # no non-zero AUSTRALIA row (a zero row is no layer)
         save_layers(
             pd.MultiIndex.from_tuples([('ALL', 'ALL', 'ALL')], names=['am', 'lm', 'lu']),
             [np.zeros(data.NCELLS, np.float32)],
@@ -2163,7 +2163,6 @@ def write_ghg(data: Data, yr_cal: int, path: str | Path) -> str:
             path / f'xr_GHG_ag_management_{yr_cal}.nc',
         )
     else:
-        valid = entries.australia_layers(am_table, ['am', 'lm', 'lu'])
         save_layers(
             valid,
             entries.layers(ghg_am, valid, data.NCELLS),
@@ -2408,7 +2407,7 @@ def write_water(data: Data, yr_cal: int, path: str | Path) -> str:
     ]:
         table = entries.region_table(net_yield, data, yr_cal, all_dims=all_dims, levels={'Region': region_levels['Region']}, australia=False)
         dims = list(net_yield.labels)
-        valid = pd.MultiIndex.from_frame(table[dims].drop_duplicates()).sort_values()
+        valid = pd.MultiIndex.from_frame(table.query('Value != 0')[dims].drop_duplicates()).sort_values()   # a 0 row: region_table's zero row
         if valid.empty:                                                  # nothing holds a value: one empty 'ALL' layer
             valid = pd.MultiIndex.from_tuples([('ALL',) * len(dims)], names=dims)
         save_layers(
@@ -2639,46 +2638,6 @@ def write_biodiversity_GBF2_scores(data: Data, yr_cal: int, path: str | Path) ->
         .assign(Relative_Contribution_Percentage=table['Value'] / degraded_score * 100, Type=type_name)
         for type_name, table in tables.items()
     )
-    # Fill nan to empty dataframes
-    if GBF2_score_ag.empty:
-        GBF2_score_ag = pd.DataFrame(
-            {
-                'region': ['AUSTRALIA', 'AUSTRALIA'], 
-                'Year': [yr_cal, yr_cal], 
-                'lm': ['dry', 'dry'], 
-                'lu': ['ALL', 'Apples'], 
-                'Area Weighted Score (ha)': [0.0, 0.0], 
-                'Relative_Contribution_Percentage': [0.0, 0.0], 
-                'Type': ['Agricultural Land-use', 'Agricultural Land-use']
-            }
-        )
-
-    if GBF2_score_non_ag.empty:
-        GBF2_score_non_ag = pd.DataFrame(
-            {
-                'region': ['AUSTRALIA', 'AUSTRALIA'], 
-                'Year': [yr_cal, yr_cal], 
-                'lm': ['dry', 'dry'], 
-                'lu': ['ALL', 'Environmental Plantings'], 
-                'Area Weighted Score (ha)': [0.0, 0.0], 
-                'Relative_Contribution_Percentage': [0.0, 0.0], 
-                'Type': ['Non-Agricultural Land-use', 'Non-Agricultural Land-use']
-            }
-        )
-    if GBF2_score_am.empty:
-        GBF2_score_am = pd.DataFrame(
-            {
-                'region': ['AUSTRALIA', 'AUSTRALIA'], 
-                'Year': [yr_cal, yr_cal], 
-                'am': ['ALL', 'Savanna Burning'],
-                'lm': ['dry', 'dry'], 
-                'lu': ['ALL', 'Apples'], 
-                'Area Weighted Score (ha)': [0.0, 0.0], 
-                'Relative_Contribution_Percentage': [0.0, 0.0], 
-                'Type': ['Agricultural Management', 'Agricultural Management']
-            }
-        )
-        
     (
         pd.concat([GBF2_score_ag, GBF2_score_non_ag, GBF2_score_am], axis=0)
         .rename(columns={
