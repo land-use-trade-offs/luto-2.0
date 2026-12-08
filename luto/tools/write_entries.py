@@ -207,6 +207,29 @@ def nonzero(entries: Entries) -> Entries:
     )
 
 
+def cell_index(entries: Entries, n_cells: int) -> tuple:
+    """The entries ordered by cell, for at_cells: (order, starts), order the positions of the entries sorted by cell,
+    starts[c] : starts[c + 1] the sorted positions of cell c's entries."""
+    order = np.argsort(entries.cell, kind='stable')
+    starts = np.searchsorted(entries.cell[order], np.arange(n_cells + 1))
+    return order, starts
+
+
+def at_cells(entries: Entries, index: tuple, cells: np.ndarray) -> Entries:
+    """The entries in `cells` (each cell once), from cell_index(entries): an item's few cells read without a pass over
+    every entry."""
+    order, starts = index
+    counts = starts[cells + 1] - starts[cells]
+    first = np.repeat(starts[cells], counts)
+    within = np.arange(counts.sum()) - np.repeat(np.cumsum(counts) - counts, counts)
+    picked = order[first + within]
+    return entries._replace(
+        codes={dim: code[picked] for dim, code in entries.codes.items()},
+        cell=entries.cell[picked],
+        value=entries.value[picked],
+    )
+
+
 def concat(*parts: Entries) -> Entries:
     """One Entries from several. A dim's labels are the first part's, then each later part's new labels in their order.
 
@@ -356,15 +379,18 @@ def region_table(
     all_dims: list,
     levels: dict | None = None,
     australia: bool = True,
+    zero_rows: bool = True,
 ) -> pd.DataFrame:
     """The rows of a region CSV: Σ value per (region, dims) for every region level, with an 'ALL' row over each dim
     of `all_dims` (and every combination of them), the AUSTRALIA rows first in each level when `australia`; a row is
     kept when Value != 0. AUSTRALIA sums the region rows. Columns: the dims, Year, region, Value, region_level.
 
-    A level with no row (the base year: no transition, no non-ag; a year without a flow) gets two zero rows, at
-    AUSTRALIA (water: its first region): every dim of `all_dims` 'ALL' and the others at their first label, and every
-    dim at its first label ('ALL' for a dim without labels: the type dim of a flow set without a flow). The report's
-    readers need a row to group and pivot (the dense writers wrote such rows).
+    zero_rows: a level with no row (the base year: no transition, no non-ag; a year without a flow) gets two zero
+    rows, at AUSTRALIA (water: its first region): every dim of `all_dims` 'ALL' and the others at their first label,
+    and every dim at its first label ('ALL' for a dim without labels: the type dim of a flow set without a flow).
+    The report's readers need a row to group and pivot (the dense writers wrote such rows). False for a table built per
+    item (GBF3 / GBF4 batches, GBF8 items): an item without a score has no row, the CSV holding every item has the
+    others', and zero rows would put a zero layer per item into the map files.
 
     levels: {level name: each cell's region name}; not given, the two levels of REGION_LEVELS (state, NRM) that every
     table but water's carries (water's tables are per watershed region, or per NRM, and have no AUSTRALIA rows).
@@ -403,7 +429,7 @@ def region_table(
             .query('Value != 0')
         )
         columns = dims + ['Year', 'region', 'Value', 'region_level']
-        if region_rows.empty:
+        if region_rows.empty and zero_rows:
             first_label = {dim: entries.labels[dim][0] if entries.labels[dim] else 'ALL' for dim in dims}   # no label: a flow set's type dim without a flow
             zero = pd.DataFrame([
                 {dim: 'ALL' if dim in all_dims else first_label[dim] for dim in dims},

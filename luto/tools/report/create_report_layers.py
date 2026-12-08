@@ -36,6 +36,7 @@ from luto.tools.report.data_tools import (
     get_all_files,
     build_map_legend,
     rename_reorder_hierarchy,
+    safe_key,
 )
 
 from luto.tools.report.data_tools.parameters import (
@@ -48,11 +49,6 @@ from luto.tools.report.data_tools.parameters import (
     RENAME_AM_NON_AG,
 )
 
-
-
-def safe_key(s: str) -> str:
-    """Convert arbitrary string to a safe filename/JS-variable suffix."""
-    return re.sub(r'[^a-zA-Z0-9]+', '_', str(s)).strip('_')
 
 
 def build_tree(combos: list) -> list | dict:
@@ -287,7 +283,7 @@ MAP_WORKERS_MAX = 32                        # worker processes at most: 32 -> 64
 def pack_file_layers(path: str, year: int, layers: list, per_ha: bool, min_layer_total: float | None) -> dict:
     """In a worker process: read and pack the given layers of one map file, {hierarchy_tp: leaf} (map2cells).
     layers: (sel, isInt, magnitude, legend_key, hierarchy_tp) each. A value layer whose |Σ over cells| is at or below
-    min_layer_total is left out (get_map2json)."""
+    min_layer_total is left out, unless its labels are all 'ALL' (get_map2json)."""
     real_area_1d = read_real_area(year, Path(path).parent)
     packed = {}
     with xr.open_dataset(path) as ds:
@@ -328,7 +324,8 @@ def get_map2json(
 
     min_layer_total: a display cut. A value layer whose |Σ over cells| is at or below it is not shown (the area maps:
     1 ha, the cut the area writers applied before 2026-12-07; the files hold every layer). Integer (mosaic) layers
-    are always shown.
+    are always shown, and so is the layer whose labels are all 'ALL' (the file's total; in a year with nothing to
+    show, the zero layer the writer puts there), so the map of every file has a layer.
 
     For each unique (combo × year) one JS file is written per combo (all years)
     plus a companion ``<prefix>__index.js`` with the dimension tree and per-combo
@@ -455,248 +452,92 @@ def get_lumap_group_layers(dvar_ag: pd.DataFrame, dvar_nonag: pd.DataFrame, save
 
 
 
-def find_chunks_dirs(raw_data_dir: str, base_pattern: str, years: list) -> dict:
-    """Return {year: chunks_dir_path} for every year that has a chunks directory."""
-    result = {}
-    for yr in years:
-        cdir = Path(raw_data_dir) / f'out_{yr}' / f'{base_pattern}_{yr}_chunks'
-        if Path(cdir).is_dir():
-            result[yr] = cdir
-    return result
-
-
-def write_split_by_combo_paged(
-    combo_sp_data: dict,    # {combo_tp: {sp: {year: {cells_b64, ...}}}}
-    page_start: int,
-    page_end: int,
-    prefix: str,
-) -> None:
-    """Write one JS file per combo for a single page of a paged (NVIS/SNES/ECNES) layer.
-
-    Mirrors write_split_by_combo_geotiff for the paged case.
-
-    JS filename:  {prefix}__{combo}_{page_start}_{page_end}.js
-    JS var name:  {prefix}__{combo}               (no page suffix — Vue overwrites per page)
-    JS content:   window["prefix__combo"] = {
-                    "Species A": {2020: {cells_b64, ...}, 2025: {...}},
-                    "Species B": {...},
-                  }
-    """
-    base_name = Path(prefix).name
-    tif_dir   = Path(prefix).parent
-    Path(tif_dir).mkdir(parents=True, exist_ok=True)
-
-    for combo_tp, sp_year_data in combo_sp_data.items():
-        var_suffix  = '__'.join(safe_key(v) for v in combo_tp)
-        var_name    = f'{base_name}__{var_suffix}'
-        js_filename = f'{var_name}_{page_start}_{page_end}.js'
-        with open(Path(tif_dir) / js_filename, 'w') as f:
-            f.write(f'window["{var_name}"] = ')
-            json.dump(sp_year_data, f, separators=(',', ':'))
-            f.write(';\n')
-
-
-def write_paged_index(combo_attrs: dict, dim_names: list, manifest: dict,
-                      prefix: str, chunk_num: int = 1) -> None:
-    """Write the __index.js for a paged (NVIS/SNES/ECNES) layer set.
-
-    chunk_num must match the value used in get_map2json_paged so that each
-    page entry's [start, end] maps to an existing JS file.
-
-    Index format::
-
-        window["<base>__index"] = {
-          dims:     ["lm", "lu"],          // no species dim
-          tree:     {"Dryland": ["Nuts"]},
-          combos:   {"Dryland__Nuts": {intOrFloat, min_max, raw_min_max}},
-          pages:    {"0": {start:0, end:20, species:[...]}, ...},
-          pageSize: 20,
-          paged:    true
-        }
-    See docs/FINDINGS.md, 20260529 ('Report layer pipeline').
-    """
-    base_name = Path(prefix).name
-    Path(prefix).parent.mkdir(parents=True, exist_ok=True)
-
-    tree = build_tree(list(combo_attrs.keys()))
-    combos_out = {
-        '__'.join(safe_key(v) for v in combo): {k: v for k, v in attrs.items() if k != 'cells_b64'}
-        for combo, attrs in combo_attrs.items()
-    }
-
-    # Build cumulative species list from manifest (chunk order).
-    sorted_chunk_keys = sorted(manifest.keys(), key=int)
-    cumulative = 0
-    chunk_starts = {}
-    chunk_species = {}
-    for idx_str in sorted_chunk_keys:
-        chunk_starts[int(idx_str)] = cumulative
-        chunk_species[int(idx_str)] = manifest[idx_str]
-        cumulative += len(manifest[idx_str])
-
-    # Merge chunk_num chunks per page so [start, end] matches the JS filenames.
-    pages_out = {}
-    page_idx = 0
-    for group_start_pos in range(0, len(sorted_chunk_keys), chunk_num):
-        group_keys = [int(sorted_chunk_keys[i]) for i in range(group_start_pos, min(group_start_pos + chunk_num, len(sorted_chunk_keys)))]
-        page_start = chunk_starts[group_keys[0]]
-        last_key   = group_keys[-1]
-        page_end   = chunk_starts[last_key] + len(chunk_species[last_key])
-        species    = [sp for k in group_keys for sp in chunk_species[k]]
-        pages_out[str(page_idx)] = {'start': page_start, 'end': page_end, 'species': species}
-        page_idx += 1
-
-    batch_size = len(manifest['0']) if manifest else 10
-    index = {
-        'dims':     dim_names,
-        'tree':     tree,
-        'combos':   combos_out,
-        'pages':    pages_out,
-        'pageSize': batch_size * chunk_num,
-        'paged':    True,
-    }
-    index_name = f'{base_name}__index'
-    with open(f'{prefix}__index.js', 'w') as f:
-        f.write(f'window["{index_name}"] = ')
-        json.dump(index, f, separators=(',', ':'), indent=2)
-        f.write(';\n')
-
-
-def get_map2json_paged(
-    chunks_dirs: dict,        # {year: path_to_chunks_dir}
+def get_map2json_items(
+    files_by_category: dict,
     float_magnitude: tuple,
-    save_path: str,
-    chunk_num: int = 1,
+    save_dir: str,
+    var_prefix: str,
+    min_layer_total: float | None = None,
 ) -> None:
-    """Convert chunked NCs (NVIS/SNES/ECNES) to paged JS layer files.
+    """The maps of a family of items (GBF3 NVIS groups, GBF4 SNES species / ECNES communities, GBF8 species), one JS
+    per item (Jinzhu, 2026-12-08: no pages; one file per item, not per (item, combo), which would be ~1.6 M files for
+    every GBF8 species):
 
-    chunk_num controls how many chunk NC files are merged into one JS output.
-    Each chunk NC holds N species (default 10). chunk_num=10 → 100 species per JS file.
+      <save_dir>/<safe item>.js   window["<var_prefix>__<safe item>"] = {
+                                      tree:   {category: the item's combo tree (as an index's tree)},
+                                      layers: {category: {combo: {year: leaf (map2cells)}}},
+                                  }
+      <save_dir>/index.js         window["<var_prefix>__index"] = {items: {item: safe item}, dims: {category: [dims]}}
 
-    JS filename:  {prefix}__{combo}_{page_start}_{page_end}.js
-    JS var name:  {prefix}__{combo}               (no page suffix — Vue overwrites per page)
-    JS content:   window["prefix__combo"] = {
-                    "Species A": {2020: {cells_b64, intOrFloat, min_max, raw_min_max}, ...},
-                    "Species B": {...},
-                  }
-    See docs/FINDINGS.md, 20260529 ('Report layer pipeline').
-    """
-    if not chunks_dirs:
-        return
+    files_by_category: {category ('Ag', 'Ag Mgt', 'Non-Ag', 'Sum'): the files_df of its map file in every year}; the
+    first level of a file's `layer` is the item. An item's layers are read (one layer at a time: the files are opened
+    lazily), packed (map2cells) and written before the next item's: memory is one item.
 
+    min_layer_total: the display cut, as get_map2json's (a layer whose |Σ over cells| is at or below it is not shown,
+    except the item's layer whose other labels are all 'ALL')."""
     ncells = 5_000_000 // (settings.RESFACTOR ** 2)
     mem_per_worker = ncells * 7 * 4 / 1e6
     cpu_cap = 61 if os.name == 'nt' else (os.cpu_count() or 1)
     workers = min(cpu_cap, max(1, int(settings.WRITE_REPORT_MAX_MEM_MB // mem_per_worker)))
+    Path(save_dir).mkdir(parents=True, exist_ok=True)
 
-    prefix = save_path.removesuffix('.js')
+    # ── Every (category, year) file opened lazily, its layers grouped by item ──
+    opened = []                                                     # (category, year, data, {item: [(position, sel)]}, coords, real area)
+    dims: dict = {}
+    for category, files_df in files_by_category.items():
+        for _, row in files_df.iterrows():
+            data = cfxr.decode_compress_to_multi_index(xr.open_dataset(row['path']), 'layer')['data'].transpose('layer', 'cell')
+            labels = data['layer'].to_index()
+            by_item: dict = {}
+            for position, label in enumerate(labels):
+                sel = dict(zip(labels.names[1:], label[1:]))
+                by_item.setdefault(label[0], []).append((position, sel))
+            dims[category] = list(rename_reorder_hierarchy(by_item[labels[0][0]][0][1]).keys())
+            is_selected = (
+                {'is_selected': ('cell', np.asarray(data['is_selected'].values, dtype=bool))}
+                if 'is_selected' in data.coords else None
+            )
+            real_area_1d = read_real_area(int(row['Year']), Path(row['path']).parent)
+            opened.append((category, int(row['Year']), data, by_item, is_selected, real_area_1d))
 
-    # Pre-build EPSG:3857 metadata once per year.
-    year_meta: dict = {}
-    for year, chunks_dir in chunks_dirs.items():
-        year_meta[year] = (*build_year_meta(year, Path(chunks_dir).parent), read_real_area(year, Path(chunks_dir).parent))
-
-    # Read manifest from the first year's chunks dir.
-    first_dir  = next(iter(chunks_dirs.values()))
-    chunk_files_first = sorted(Path(first_dir).glob('chunk_*.nc'))
-    if not chunk_files_first:
-        return
-    with open(Path(first_dir) / 'manifest.json') as f:
-        manifest = json.load(f)   # {"0": [sp1, sp2, ...], "1": [...], ...}
-
-    # Introspect dimension names from the first chunk (species-like dim excluded).
-    SPECIES_DIMS = {'species', 'group', 'community'}
-    with xr.open_dataset(chunk_files_first[0]) as ds:
-        sample_da = cfxr.decode_compress_to_multi_index(ds, 'layer')['data']
-        sample_layers = sample_da['layer'].to_index().to_frame().to_dict(orient='records')
-    species_dim = next((k for k in sample_layers[0] if k in SPECIES_DIMS), 'species')
-    sample_no_sp = {k: v for k, v in sample_layers[0].items() if k != species_dim}
-    dim_names = list(rename_reorder_hierarchy(sample_no_sp).keys())
-
-    chunk_indices = sorted(
-        int(re.search(r'chunk_(\d+)', Path(f).name).group(1))
-        for f in chunk_files_first
-    )
-    # Pre-compute cumulative page starts from the manifest (agnostic to batch size).
-    cumulative = 0
-    page_starts: dict = {}
-    for idx_str in sorted(manifest.keys(), key=int):
-        page_starts[int(idx_str)] = cumulative
-        cumulative += len(manifest[idx_str])
-
-    all_combo_attrs: dict = {}   # {combo_tuple: attrs}  — for the index JS
-
-    for group_start_pos in range(0, len(chunk_indices), chunk_num):
-        group = chunk_indices[group_start_pos : group_start_pos + chunk_num]
-        page_start = page_starts[group[0]]
-        last_idx   = group[-1]
-        page_end   = page_starts[last_idx] + len(manifest[str(last_idx)])
-
-        # Accumulate all (chunk × year) tasks for this page before launching workers.
-        chunk_data: dict = {}   # {(combo_tp, sp): {year: {cells_b64, ...}}}
-        tasks: list = []
-
-        for chunk_idx in group:
-            for year, chunks_dir in sorted(chunks_dirs.items()):
-                nc_path = Path(chunks_dir) / f'chunk_{chunk_idx:06d}.nc'
-                if not Path(nc_path).exists():
+    # ── One item at a time ──
+    items = sorted({item for _, _, _, by_item, _, _ in opened for item in by_item})
+    if len({safe_key(item) for item in items}) != len(items):
+        raise ValueError(f'{var_prefix}: two items share a file name (safe_key)')
+    for item in items:
+        tasks = []
+        for category, year, data, by_item, is_selected, real_area_1d in opened:
+            for position, sel in by_item.get(item, []):
+                values = np.asarray(data[position].values, dtype=np.float32)
+                if min_layer_total is not None and abs(np.nansum(values)) <= min_layer_total and set(sel.values()) != {'ALL'}:
                     continue
+                hierarchy_tp = (category, *rename_reorder_hierarchy(sel).values(), year)
+                tasks.append(delayed(map2cells)(
+                    xr.DataArray(values, dims=('cell',), coords=is_selected), False, hierarchy_tp, float_magnitude, None, real_area_1d,
+                ))
+        content: dict = {'tree': {}, 'layers': {}}
+        combos: dict = {}
+        for hierarchy_tp, leaf in Parallel(n_jobs=workers, prefer='threads')(tasks):
+            category, combo, year = hierarchy_tp[0], hierarchy_tp[1:-1], hierarchy_tp[-1]
+            combos.setdefault(category, {})[combo] = None
+            (
+                content['layers']
+                .setdefault(category, {})
+                .setdefault('__'.join(safe_key(value) for value in combo), {})
+            )[year] = leaf
+        content['tree'] = {category: build_tree(list(category_combos)) for category, category_combos in combos.items()}
+        var_name = f'{var_prefix}__{safe_key(item)}'
+        with open(Path(save_dir) / f'{safe_key(item)}.js', 'w') as f:
+            f.write(f'window["{var_name}"] = ')
+            json.dump(content, f, separators=(',', ':'))
+            f.write(';\n')
 
-                index_merc, geo_meta_merc, real_area_1d = year_meta[year]
-
-                xr_arr = cfxr.decode_compress_to_multi_index(
-                    xr.open_dataset(nc_path), 'layer'
-                )['data']
-                valid_layers = xr_arr['layer'].to_index().to_frame().to_dict(orient='records')
-                is_selected_arr = (
-                    np.asarray(xr_arr['is_selected'].values, dtype=bool)
-                    if 'is_selected' in xr_arr.coords else None
-                )
-                is_selected_coords = (
-                    {'is_selected': ('cell', is_selected_arr)}
-                    if is_selected_arr is not None else None
-                )
-
-                for sel in valid_layers:
-                    sp_val    = sel[species_dim]
-                    sel_no_sp = {k: v for k, v in sel.items() if k != species_dim}
-                    renamed   = rename_reorder_hierarchy(sel_no_sp)
-                    combo_tp  = tuple(renamed.values())
-                    hierarchy_tp = (*combo_tp, sp_val, int(year))
-
-                    vals = xr_arr.sel(**sel).values.copy()
-                    vals = np.asarray(vals).squeeze()
-                    if vals.ndim != 1:
-                        vals = vals.reshape(-1)
-                    arr_sel = xr.DataArray(vals, dims=('cell',), coords=is_selected_coords)
-                    tasks.append(delayed(map2cells)(
-                        arr_sel, False, hierarchy_tp, float_magnitude, None, real_area_1d,
-                    ))
-
-                xr_arr.close()
-
-        # loky (processes): paged layers submit 1000+ tasks per page, each allocating a large
-        # arr_2d buffer. Under threads, all workers share one heap — the OS allocator serialises
-        # concurrent malloc/free calls, causing heavy lock contention that outweighs pickling
-        # savings. Loky workers have isolated heaps so allocations never contend.
-        # max_nbytes memmaps index_merc (≥200 MB) to avoid pickling it per task.
-        for hierarchy_tp, leaf in Parallel(
-            n_jobs=workers, max_nbytes=1_000_000
-        )(tasks):
-            combo_tp = hierarchy_tp[:-2]
-            sp_val   = hierarchy_tp[-2]
-            year_val = hierarchy_tp[-1]
-            key = (combo_tp, sp_val)
-            chunk_data.setdefault(key, {})[year_val] = leaf
-            all_combo_attrs[combo_tp] = {k: v for k, v in leaf.items() if k not in ('cells_b64', 'sparse_b64')}   # last-write wins — all years share attrs
-
-        combo_sp_data: dict = {}   # {combo_tp: {sp: {year: data}}}
-        for (combo_tp, sp_val), year_data in chunk_data.items():
-            combo_sp_data.setdefault(combo_tp, {})[sp_val] = year_data
-
-        write_split_by_combo_paged(combo_sp_data, page_start, page_end, prefix)
-
-    write_paged_index(all_combo_attrs, dim_names, manifest, prefix, chunk_num=chunk_num)
+    for _, _, data, _, _, _ in opened:
+        data.close()
+    with open(Path(save_dir) / 'index.js', 'w') as f:
+        f.write(f'window["{var_prefix}__index"] = ')
+        json.dump({'items': {item: safe_key(item) for item in items}, 'dims': dims}, f, separators=(',', ':'))
+        f.write(';\n')
 
 
 # The inputs whose layers share one colour range over every land use and both irrigation states: runoff (ML/ha) and
@@ -912,17 +753,10 @@ def save_report_layer(raw_data_dir: str):
 
     files_bio = files.query('base_name.str.contains("biodiversity")')
     
-    gbf3_vals        = [v for lst in cell_magnitudes.get('biodiversity_GBF3',       {}).values() for v in lst]
-    gbf4_snes_vals   = [v for lst in cell_magnitudes.get('biodiversity_GBF4_SNES',  {}).values() for v in lst]
-    gbf4_ecnes_vals  = [v for lst in cell_magnitudes.get('biodiversity_GBF4_ECNES', {}).values() for v in lst]
-    gbf8_vals        = [v for lst in cell_magnitudes.get('biodiversity_GBF8',       {}).values() for v in lst]
-
+    
     bio_min_max        = value_range(files_bio.query('base_name.str.startswith("xr_biodiversity_overall_priority")'))
-    gbf3_min_max       = (min(gbf3_vals),           max(gbf3_vals))          if gbf3_vals          else bio_min_max
-    gbf4_snes_min_max  = (min(gbf4_snes_vals),      max(gbf4_snes_vals))     if gbf4_snes_vals     else bio_min_max
-    gbf4_ecnes_min_max = (min(gbf4_ecnes_vals),     max(gbf4_ecnes_vals))    if gbf4_ecnes_vals    else bio_min_max
-    gbf8_min_max       = (min(gbf8_vals),           max(gbf8_vals))          if gbf8_vals          else bio_min_max
-
+    
+    
     # Per-backend scale for the quality maps: RHI carries native 0-100 units while every other quality backend runs
     # 0-1, so one shared (min, max) washes every non-RHI backend into the bottom of the colour ramp. The ranges come
     # from the 'all' files, so each backend keeps one scale across the Ag / NonAg / Am / All views.
@@ -930,19 +764,19 @@ def save_report_layer(raw_data_dir: str):
 
     # Quality layers
     bio_overall_ag = files_bio.query('base_name == "xr_biodiversity_overall_priority_ag"')
-    get_map2json(bio_overall_ag, None, bio_backend_min_max, f'{SAVE_DIR}/map_layers/map_bio_overall_Ag.js')
+    get_map2json(bio_overall_ag, None, bio_backend_min_max, f'{SAVE_DIR}/map_layers/map_bio_overall_Ag.js', min_layer_total=1)     # display cut: 1 ha
     print('│   ├── Biodiversity Overall Ag layer saved.')
 
     bio_overall_nonag = files_bio.query('base_name == "xr_biodiversity_overall_priority_non_ag"')
-    get_map2json(bio_overall_nonag, None, bio_backend_min_max, f'{SAVE_DIR}/map_layers/map_bio_overall_NonAg.js')
+    get_map2json(bio_overall_nonag, None, bio_backend_min_max, f'{SAVE_DIR}/map_layers/map_bio_overall_NonAg.js', min_layer_total=1)     # display cut: 1 ha
     print('│   ├── Biodiversity Overall Non-Ag layer saved.')
 
     bio_overall_am = files_bio.query('base_name == "xr_biodiversity_overall_priority_ag_management"')
-    get_map2json(bio_overall_am, None, bio_backend_min_max, f'{SAVE_DIR}/map_layers/map_bio_overall_Am.js')
+    get_map2json(bio_overall_am, None, bio_backend_min_max, f'{SAVE_DIR}/map_layers/map_bio_overall_Am.js', min_layer_total=1)     # display cut: 1 ha
     print('│   ├── Biodiversity Overall Am layer saved.')
 
     bio_overall_all = files_bio.query('base_name == "xr_biodiversity_overall_priority_all"')
-    get_map2json(bio_overall_all, None, bio_backend_min_max, f'{SAVE_DIR}/map_layers/map_bio_overall_All.js')
+    get_map2json(bio_overall_all, None, bio_backend_min_max, f'{SAVE_DIR}/map_layers/map_bio_overall_All.js', min_layer_total=1)     # display cut: 1 ha
     print('│   ├── Biodiversity Overall All layer saved.')
 
 
@@ -965,69 +799,56 @@ def save_report_layer(raw_data_dir: str):
         get_map2json(bio_GBF2_sum, None, gbf2_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF2_Sum.js')
         print('│   ├── Biodiversity GBF2 Sum layer saved.')
 
-    # GBF3-NVIS (chunked)
-    if settings.WRITE_GBF3_NVIS != 'off':
-        _nvis_types = [
-            ('xr_biodiversity_GBF3_NVIS_ag',             'map_bio_GBF3_NVIS_Ag',    'Biodiversity GBF3_NVIS Ag'),
-            ('xr_biodiversity_GBF3_NVIS_ag_management',  'map_bio_GBF3_NVIS_Am',    'Biodiversity GBF3_NVIS Am'),
-            ('xr_biodiversity_GBF3_NVIS_non_ag',         'map_bio_GBF3_NVIS_NonAg', 'Biodiversity GBF3_NVIS Non-Ag'),
-            ('xr_biodiversity_GBF3_NVIS_sum',            'map_bio_GBF3_NVIS_Sum',   'Biodiversity GBF3_NVIS Sum'),
-        ]
-        for base_pat, map_name, label in _nvis_types:
-            cdirs = find_chunks_dirs(raw_data_dir, base_pat, sorted(settings.SIM_YEARS))
-            get_map2json_paged(cdirs, gbf3_min_max, f'{SAVE_DIR}/map_layers/{map_name}.js', chunk_num=10)
-            print(f'│   ├── {label} layer saved.')
-
-    # GBF4-SNES (chunked)
-    if settings.WRITE_GBF4_SNES != 'off':
-        _snes_types = [
-            ('xr_biodiversity_GBF4_SNES_ag',            'map_bio_GBF4_SNES_Ag',    'Biodiversity GBF4_SNES Ag'),
-            ('xr_biodiversity_GBF4_SNES_ag_management', 'map_bio_GBF4_SNES_Am',    'Biodiversity GBF4_SNES Am'),
-            ('xr_biodiversity_GBF4_SNES_non_ag',        'map_bio_GBF4_SNES_NonAg', 'Biodiversity GBF4_SNES Non-Ag'),
-            ('xr_biodiversity_GBF4_SNES_sum',           'map_bio_GBF4_SNES_Sum',   'Biodiversity GBF4_SNES Sum'),
-        ]
-        for base_pat, map_name, label in _snes_types:
-            cdirs = find_chunks_dirs(raw_data_dir, base_pat, sorted(settings.SIM_YEARS))
-            get_map2json_paged(cdirs, gbf4_snes_min_max, f'{SAVE_DIR}/map_layers/{map_name}.js', chunk_num=10)
-            print(f'│   ├── {label} layer saved.')
-
-    # GBF4-ECNES (chunked)
-    if settings.WRITE_GBF4_ECNES != 'off':
-        _ecnes_types = [
-            ('xr_biodiversity_GBF4_ECNES_ag',            'map_bio_GBF4_ECNES_Ag',    'Biodiversity GBF4_ECNES Ag'),
-            ('xr_biodiversity_GBF4_ECNES_ag_management', 'map_bio_GBF4_ECNES_Am',    'Biodiversity GBF4_ECNES Am'),
-            ('xr_biodiversity_GBF4_ECNES_non_ag',        'map_bio_GBF4_ECNES_NonAg', 'Biodiversity GBF4_ECNES Non-Ag'),
-            ('xr_biodiversity_GBF4_ECNES_sum',           'map_bio_GBF4_ECNES_Sum',   'Biodiversity GBF4_ECNES Sum'),
-        ]
-        for base_pat, map_name, label in _ecnes_types:
-            cdirs = find_chunks_dirs(raw_data_dir, base_pat, sorted(settings.SIM_YEARS))
-            get_map2json_paged(cdirs, gbf4_ecnes_min_max, f'{SAVE_DIR}/map_layers/{map_name}.js', chunk_num=10)
-            print(f'│   ├── {label} layer saved.')
+    # GBF3 NVIS / GBF4 SNES / GBF4 ECNES: one JS per item, in a folder per family (get_map2json_items)
+    for family, write_setting in (
+        ('GBF3_NVIS', settings.WRITE_GBF3_NVIS),
+        ('GBF4_SNES', settings.WRITE_GBF4_SNES),
+        ('GBF4_ECNES', settings.WRITE_GBF4_ECNES),
+    ):
+        family_files = files_bio.query(f'base_name.str.startswith("xr_biodiversity_{family}_")')
+        if write_setting == 'off' or family_files.empty:                       # empty: the writer skipped the family ('selected'
+            continue                                                            # with nothing selected), as create_report_data does
+        get_map2json_items(
+            {
+                'Ag': family_files.query(f'base_name == "xr_biodiversity_{family}_ag"'),
+                'Ag Mgt': family_files.query(f'base_name == "xr_biodiversity_{family}_ag_management"'),
+                'Non-Ag': family_files.query(f'base_name == "xr_biodiversity_{family}_non_ag"'),
+                'Sum': family_files.query(f'base_name == "xr_biodiversity_{family}_sum"'),
+            },
+            value_range(family_files),
+            f'{SAVE_DIR}/map_layers/{family}',
+            f'map_bio_{family}',
+            min_layer_total=1,                                                  # display cut: 1 ha
+        )
+        print(f'│   ├── Biodiversity {family} layers saved (one file per item).')
 
     # GBF8
     if settings.GBF8_TARGET != 'off':
-        bio_GBF8_ag = files_bio.query('base_name == "xr_biodiversity_GBF8_species_ag"')
-        get_map2json(bio_GBF8_ag, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_Ag.js')
-        print('│   ├── Biodiversity GBF8 Ag layer saved.')
-
-        bio_GBF8_am = files_bio.query('base_name == "xr_biodiversity_GBF8_species_ag_management"')
-        get_map2json(bio_GBF8_am, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_Am.js')
-        print('│   ├── Biodiversity GBF8 Am layer saved.')
-
-        bio_GBF8_nonag = files_bio.query('base_name == "xr_biodiversity_GBF8_species_non_ag"')
-        get_map2json(bio_GBF8_nonag, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_NonAg.js')
-        print('│   ├── Biodiversity GBF8 Non-Ag layer saved.')
+        gbf8_min_max = value_range(files_bio.query('base_name.str.startswith("xr_biodiversity_GBF8")'))
+        gbf8_species_files = files_bio.query('base_name.str.startswith("xr_biodiversity_GBF8_species")')
+        get_map2json_items(
+            {
+                'Ag': gbf8_species_files.query('base_name == "xr_biodiversity_GBF8_species_ag"'),
+                'Ag Mgt': gbf8_species_files.query('base_name == "xr_biodiversity_GBF8_species_ag_management"'),
+                'Non-Ag': gbf8_species_files.query('base_name == "xr_biodiversity_GBF8_species_non_ag"'),
+            },
+            gbf8_min_max,
+            f'{SAVE_DIR}/map_layers/GBF8_SPECIES',
+            'map_bio_GBF8_SPECIES',
+            min_layer_total=1,                                                  # display cut: 1 ha
+        )
+        print('│   ├── Biodiversity GBF8 species layers saved (one file per species).')
 
         bio_GBF8_ag_group = files_bio.query('base_name == "xr_biodiversity_GBF8_groups_ag"')
-        get_map2json(bio_GBF8_ag_group, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_groups_Ag.js')
+        get_map2json(bio_GBF8_ag_group, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_groups_Ag.js', min_layer_total=1)     # display cut: 1 ha
         print('│   ├── Biodiversity GBF8 Groups Ag layer saved.')
 
         bio_GBF8_am_group = files_bio.query('base_name == "xr_biodiversity_GBF8_groups_ag_management"')
-        get_map2json(bio_GBF8_am_group, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_groups_Am.js')
+        get_map2json(bio_GBF8_am_group, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_groups_Am.js', min_layer_total=1)     # display cut: 1 ha
         print('│   ├── Biodiversity GBF8 Groups Am layer saved.')
 
         bio_GBF8_nonag_group = files_bio.query('base_name == "xr_biodiversity_GBF8_groups_non_ag"')
-        get_map2json(bio_GBF8_nonag_group, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_groups_NonAg.js')
+        get_map2json(bio_GBF8_nonag_group, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_groups_NonAg.js', min_layer_total=1)     # display cut: 1 ha
         print('│   ├── Biodiversity GBF8 Groups Non-Ag layer saved.')
 
     
