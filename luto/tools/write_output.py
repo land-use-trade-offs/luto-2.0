@@ -109,7 +109,6 @@ for setting colorbar limits in the report.
 '''
 
 MAX_CELL_MAGNITUDE = {
-    'bio_quality':              {'ag': [], 'non_ag': [], 'am': [], 'all': []},
     'biodiversity_GBF3':        {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
     'biodiversity_GBF4_SNES':   {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
     'biodiversity_GBF4_ECNES':  {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
@@ -1281,19 +1280,6 @@ def write_economics(data: Data, yr_cal: int, path: str | Path) -> str:
     existing = entries.existing_capacity(data, yr_cal)              # its cost and revenue sit only in its cells (checked)
     am_pre = entries.am_shares(data, yr_cal_sim_pre) if yr_cal_sim_pre is not None and renewables else None
 
-    def at_shares(shares, matrices):
-        """Each share's coefficient from {option: (lm, cell, the option's land uses in data.AG_MAN_LU_DESC order)};
-        0 for an option not in `matrices`."""
-        coefficient = np.zeros(shares.cell.size, np.float32)
-        for am_idx, option in enumerate(shares.labels['am']):
-            if option not in matrices:
-                continue
-            column_of_lu = np.full(data.N_AG_LUS, -1)
-            column_of_lu[[data.DESC2AGLU[lu] for lu in data.AG_MAN_LU_DESC[option]]] = np.arange(len(data.AG_MAN_LU_DESC[option]))
-            on = shares.codes['am'] == am_idx
-            coefficient[on] = matrices[option][shares.codes['lm'][on], shares.cell[on], column_of_lu[shares.codes['lu'][on]]]
-        return coefficient
-
     def at_existing(values_by_option):
         """Existing capacity with each option's per-cell values {option: (cell,)} in place of its shares."""
         value = np.zeros(existing.cell.size, np.float32)
@@ -1309,12 +1295,12 @@ def write_economics(data: Data, yr_cal: int, path: str | Path) -> str:
         )
 
     # the generic revenue / cost of every option but the renewables
-    generic_revenue = at_shares(am, {
+    generic_revenue = entries.at_am_shares(data, am, {
         option: matrix
         for option, matrix in ag_revenue.get_agricultural_management_revenue_matrices(data, ag_rev_mrj, yr_idx).items()
         if option not in renewables
     })
-    generic_cost = at_shares(am, {
+    generic_cost = entries.at_am_shares(data, am, {
         option: matrix
         for option, matrix in ag_cost.get_agricultural_management_cost_matrices(data, ag_cost_mrj, yr_cal).items()
         if option not in renewables
@@ -1346,12 +1332,12 @@ def write_economics(data: Data, yr_cal: int, path: str | Path) -> str:
     existing_revenue, existing_opex, existing_capex = {}, {}, {}
     for option in renewables:
         revenue_effect, cost_effect, existing_cost, prices = renewable_terms[option]
-        own_revenue += at_shares(am, {option: revenue_effect(data, ag_rev_mrj, yr_idx)})
+        own_revenue += entries.at_am_shares(data, am, {option: revenue_effect(data, ag_rev_mrj, yr_idx)})
         option_cost = cost_effect(data, ag_cost_mrj, yr_idx, aggregate=False)
-        own_opex += at_shares(am, {option: option_cost['opex']})
-        own_capex += at_shares(am, {option: option_cost['capex'] / gap})
+        own_opex += entries.at_am_shares(data, am, {option: option_cost['opex']})
+        own_capex += entries.at_am_shares(data, am, {option: option_cost['capex'] / gap})
         if am_pre is not None:
-            own_capex_pre += at_shares(am_pre, {option: option_cost['capex'] / gap})
+            own_capex_pre += entries.at_am_shares(data, am_pre, {option: option_cost['capex'] / gap})
         del option_cost
         existing_now = existing_cost(data, yr_idx, return_cells=True)
         existing_capex_pre = 0.0 if yr_cal_sim_pre is None else existing_cost(data, yr_cal_sim_pre - data.YR_CAL_BASE, return_cells=True)['capex_r'].values
@@ -2478,255 +2464,115 @@ def habitat_contribution(data: Data, yr_cal: int) -> dict:
     }
 
 
-def write_biodiversity_quality_scores(data: Data, yr_cal, path):
-    ''' No annualisation needed: biodiversity quality scores are a point-in-time
-    snapshot (stock) derived from the `yr_cal` lumap, not a flow over `gap` years.
-
-    Biodiversity overall quality scores — computed for every BIO_QUALITY_LAYER backend.
-    See docs/FINDINGS.md, 20260521 (its memory, not yet fixed).
-    '''
-
-    # Invariant setup
-    yr_idx_previous = sorted(data.lumaps.keys()).index(yr_cal) - 1
-    yr_cal_previous = sorted(data.lumaps.keys())[yr_idx_previous]
+def write_biodiversity_quality_scores(data: Data, yr_cal: int, path: str | Path) -> str:
+    """The overall biodiversity quality score of the year, for every BIO_QUALITY_LAYERS backend: share x the cell's
+    quality score of the land use (ag (lm, lu), non-ag lu, ag management (am, lm, lu)), from the share entries, each
+    backend's layer weighted as Data weights the selected one. At the base year non-ag and ag management score 0.
+    Two CSVs: per (region, dims) with the contribution relative to the base-year score of 'Unallocated - natural land'
+    (%), and per Type; both region levels and AUSTRALIA. The layers: those of the AUSTRALIA rows, the backend a level of
+    every layer. Every non-zero row and layer: the report applies its display cut.
+    A snapshot of the year (a stock), not annualised. See docs/FINDINGS.md, 20260521."""
+    path = Path(path)
     yr_idx = yr_cal - data.YR_CAL_BASE
+    simulated_years = sorted(data.lumaps)
+    yr_cal_previous = simulated_years[simulated_years.index(yr_cal) - 1]
+    ag = entries.ag_shares(data, yr_cal)
+    non_ag = entries.non_ag_shares(data, yr_cal)
+    am = entries.am_shares(data, yr_cal)
 
-    # Decision variables are the same for every backend layer — load once
-    ag_dvar_mrj = chunk_unify_size(tools.ag_mrj_to_xr(data, data.ag_dvars[yr_cal])
-        ).assign_coords(region_state=('cell', data.REGION_STATE_NAME), region_NRM=('cell', data.REGION_NRM_NAME))
-    ag_man_dvar_mrj = chunk_unify_size(tools.am_mrj_to_xr(data, data.ag_man_dvars[yr_cal])
-        ).assign_coords(region_state=('cell', data.REGION_STATE_NAME), region_NRM=('cell', data.REGION_NRM_NAME))
-    non_ag_dvar_rk = chunk_unify_size(tools.non_ag_rk_to_xr(data, data.non_ag_dvars[yr_cal])
-        ).assign_coords(region_state=('cell', data.REGION_STATE_NAME), region_NRM=('cell', data.REGION_NRM_NAME))
-
-    # Per-backend accumulators
-    all_ag_dfs, all_non_ag_dfs, all_am_dfs, all_priority_all_dfs = [], [], [], []
-    all_ag_dfs_AUS, all_non_ag_dfs_AUS, all_am_dfs_AUS, all_priority_all_dfs_AUS = [], [], [], []
-    xr_per_backend_ag, xr_per_backend_non_ag, xr_per_backend_am, xr_per_backend_all = [], [], [], []
-
-    for backend_layer in settings.BIO_QUALITY_LAYERS:
-        # Load this backend's layer and weight it the same way Data.__init__ weights the selected one,
-        # so the reported scores are comparable with the run's own BIO_QUALITY_RAW/LDS.
-        bio_quality_raw = data.load_bio_quality_layer(backend_layer)[0] * data.CONNECTIVITY_SCORE
+    # ── Each backend's scores as entries, the backend their first dim ──
+    parts = {'ag': [], 'non-ag': [], 'ag-man': []}
+    base_score = {}                                                                     # {backend: the base-year score of 'Unallocated - natural land', dryland}
+    for backend in settings.BIO_QUALITY_LAYERS:
+        bio_quality_raw = data.load_bio_quality_layer(backend)[0] * data.CONNECTIVITY_SCORE
         bio_quality_lds = np.where(
             data.SAVBURN_ELIGIBLE.values,
             bio_quality_raw - (bio_quality_raw * (1 - settings.BIO_CONTRIBUTION_LDS)),
             bio_quality_raw,
         ).astype(np.float32)
+        score_mrj = ag_biodiversity.get_bio_quality_score_mrj(data, bio_quality_raw, bio_quality_lds)
+        base_score[backend] = float(score_mrj[data.LANDMANS.index('dry'), :, data.DESC2AGLU['Unallocated - natural land']].sum())
 
-        # Compute biodiversity score matrices
-        bio_ag_priority_mrj = tools.ag_mrj_to_xr(
-            data, ag_biodiversity.get_bio_quality_score_mrj(data, bio_quality_raw, bio_quality_lds)
+        ag_value = ag.value * score_mrj[ag.codes['lm'], ag.cell, ag.codes['lu']]
+        if yr_cal == data.YR_CAL_BASE:                                                  # non-ag and ag management score 0 in the base year
+            non_ag_value = np.zeros(non_ag.value.size, np.float32)
+            am_value = np.zeros(am.value.size, np.float32)
+        else:
+            non_ag_value = non_ag.value * non_ag_biodiversity.get_breq_matrix(data, score_mrj, data.lumaps[yr_cal_previous], bio_quality_raw)[non_ag.cell, non_ag.codes['lu']]
+            am_value = am.value * entries.at_am_shares(data, am, ag_biodiversity.get_ag_mgt_biodiversity_matrices(data, score_mrj, yr_idx, bio_quality_raw))
+        for type_name, shares, value in (('ag', ag, ag_value), ('non-ag', non_ag, non_ag_value), ('ag-man', am, am_value)):
+            on = value != 0
+            parts[type_name].append(entries.Entries(
+                labels={'backend': [backend], **shares.labels},
+                codes={'backend': np.zeros(on.sum(), np.int64), **{dim: code[on] for dim, code in shares.codes.items()}},
+                cell=shares.cell[on],
+                value=value[on].astype(np.float32),
+            ))
+    scores = {type_name: entries.concat(*type_parts) for type_name, type_parts in parts.items()}
+    scores['all'] = entries.concat(*(
+        entries.Entries(
+            labels={'backend': scores[type_name].labels['backend'], 'Type': [type_name]},
+            codes={'backend': scores[type_name].codes['backend'], 'Type': np.zeros(scores[type_name].cell.size, np.int64)},
+            cell=scores[type_name].cell,
+            value=scores[type_name].value,
         )
-        bio_am_priority_amrj = tools.am_mrj_to_xr(
-            data, ag_biodiversity.get_ag_mgt_biodiversity_matrices(
-                data, bio_ag_priority_mrj.values, yr_idx, bio_quality_raw
-            )
-        )
-        bio_non_ag_priority_rk = tools.non_ag_rk_to_xr(
-            data, non_ag_biodiversity.get_breq_matrix(
-                data, bio_ag_priority_mrj.values, data.lumaps[yr_cal_previous], bio_quality_raw
-            )
-        )
+        for type_name in ('ag', 'non-ag', 'ag-man')
+    ))
 
-        if yr_cal == data.YR_CAL_BASE:
-            bio_am_priority_amrj *= 0.0
-            bio_non_ag_priority_rk *= 0.0
-
-        # Base-year reference score normalises percentages for this backend
-        base_yr_score = bio_ag_priority_mrj.sel(lu='Unallocated - natural land', lm='dry').sum().item()
-
-        # Weighted biodiversity scores
-        xr_priority_ag = ag_dvar_mrj * bio_ag_priority_mrj
-        xr_priority_non_ag = non_ag_dvar_rk * bio_non_ag_priority_rk
-        xr_priority_am = ag_man_dvar_mrj * bio_am_priority_amrj
-        xr_priority_all = xr.concat(
-            [
-                xr_priority_ag.sum(dim=['lm', 'lu']).expand_dims({'Type': ['ag']}),
-                xr_priority_non_ag.sum(dim=['lu']).expand_dims({'Type': ['non-ag']}),
-                xr_priority_am.sum(dim=['am', 'lu', 'lm']).expand_dims({'Type': ['ag-man']}),
-            ],
-            dim='Type',
-        )
-
-        xr_priority_ag = add_all(xr_priority_ag, dims=['lm', 'lu'])
-        xr_priority_non_ag = add_all(xr_priority_non_ag, dims=['lu'])
-        xr_priority_am = add_all(xr_priority_am, dims=['am', 'lm', 'lu'])
-        xr_priority_all = add_all(xr_priority_all, dims=['Type'])
-
-        # Aggregate to DataFrames
-        ag_df, ag_df_AUS = bio_to_region_and_aus_df(
-            xr_priority_ag, ['lm', 'lu'], 'Area Weighted Score (ha)', base_yr_score, yr_cal, region_levels=['region_state', 'region_NRM']
-        )
-        non_ag_df, non_ag_df_AUS = bio_to_region_and_aus_df(
-            xr_priority_non_ag, ['lu'], 'Area Weighted Score (ha)', base_yr_score, yr_cal, region_levels=['region_state', 'region_NRM']
-        )
-        am_df, am_df_AUS = bio_to_region_and_aus_df(
-            xr_priority_am, ['am', 'lm', 'lu'], 'Area Weighted Score (ha)', base_yr_score, yr_cal, region_levels=['region_state', 'region_NRM']
-        )
-        priority_all_df, priority_all_df_AUS = bio_to_region_and_aus_df(
-            xr_priority_all, ['Type'], 'Area Weighted Score (ha)', base_yr_score, yr_cal, region_levels=['region_state', 'region_NRM']
-        )
-
-        # Fill empty DataFrames
-        if ag_df.empty:
-            ag_df = pd.DataFrame({
-                'region_level': ['region_state', 'region_NRM'],
-                'region': ['AUSTRALIA', 'AUSTRALIA'], 'Year': [yr_cal, yr_cal], 'lm': ['dry', 'dry'],
-                'lu': ['Unallocated - natural land', 'Unallocated - natural land'],
-                'Area Weighted Score (ha)': [0.0, 0.0], 'Relative_Contribution_Percentage': [0.0, 0.0],
-            })
-        if non_ag_df.empty:
-            non_ag_df = pd.DataFrame({
-                'region_level': ['region_state', 'region_NRM'],
-                'region': ['AUSTRALIA', 'AUSTRALIA'], 'Year': [yr_cal, yr_cal],
-                'lu': ['Environmental Plantings', 'Environmental Plantings'], 'lm': ['dry', 'dry'],
-                'Area Weighted Score (ha)': [0.0, 0.0], 'Relative_Contribution_Percentage': [0.0, 0.0],
-            })
-        if am_df.empty:
-            am_df = pd.DataFrame({
-                'region_level': ['region_state', 'region_state', 'region_NRM', 'region_NRM'],
-                'region': ['AUSTRALIA'] * 4, 'Year': [yr_cal] * 4,
-                'am': ['ALL', 'Savanna Burning'] * 2, 'lm': ['dry'] * 4, 'lu': ['Apples'] * 4,
-                'Area Weighted Score (ha)': [0.0] * 4, 'Relative_Contribution_Percentage': [0.0] * 4,
-            })
-
-        # Tag backend
-        for df in [ag_df, non_ag_df, am_df, priority_all_df]:
-            df['backend'] = backend_layer
-
-        all_ag_dfs.append(ag_df)
-        all_non_ag_dfs.append(non_ag_df)
-        all_am_dfs.append(am_df)
-        all_priority_all_dfs.append(priority_all_df)
-        all_ag_dfs_AUS.append(ag_df_AUS.assign(backend=backend_layer))
-        all_non_ag_dfs_AUS.append(non_ag_df_AUS.assign(backend=backend_layer))
-        all_am_dfs_AUS.append(am_df_AUS.assign(backend=backend_layer))
-        all_priority_all_dfs_AUS.append(priority_all_df_AUS.assign(backend=backend_layer))
-
-        # Collect per-backend xr arrays for NC output
-        xr_per_backend_ag.append(xr_priority_ag.expand_dims({'backend': [backend_layer]}))
-        xr_per_backend_non_ag.append(xr_priority_non_ag.expand_dims({'backend': [backend_layer]}))
-        xr_per_backend_am.append(xr_priority_am.expand_dims({'backend': [backend_layer]}))
-        xr_per_backend_all.append(xr_priority_all.expand_dims({'backend': [backend_layer]}))
-
-    # ── Combine DataFrames and write CSVs ────────────────────────────────────
-    combined_ag_df     = pd.concat(all_ag_dfs, axis=0)
-    combined_non_ag_df = pd.concat(all_non_ag_dfs, axis=0)
-    combined_am_df     = pd.concat(all_am_dfs, axis=0)
-    combined_all_df    = pd.concat(all_priority_all_dfs, axis=0)
-
-    pd.concat([
-        combined_ag_df.assign(Type='Agricultural Land-use'),
-        combined_non_ag_df.assign(Type='Non-Agricultural Land-use'),
-        combined_am_df.assign(Type='Agricultural Management'),
-    ], axis=0
-    ).rename(columns={
-        'lu': 'Landuse',
-        'lm': 'Water_supply',
-        'am': 'Agricultural Management',
-        'Relative_Contribution_Percentage': 'Contribution Relative to Base Year Level (%)',
-    }).reset_index(drop=True
-    ).infer_objects(copy=False
-    ).replace({'dry': 'Dryland', 'irr': 'Irrigated'}
-    ).to_csv(Path(path) / f'biodiversity_overall_priority_scores_{yr_cal}.csv', index=False)
-
-    combined_all_df.rename(columns={
-        'lu': 'Landuse',
-        'lm': 'Water_supply',
-        'am': 'Agricultural Management',
-        'Relative_Contribution_Percentage': 'Contribution Relative to Base Year Level (%)',
-    }).reset_index(drop=True
-    ).infer_objects(copy=False
-    ).replace({'dry': 'Dryland', 'irr': 'Irrigated'}
-    ).to_csv(Path(path) / f'biodiversity_overall_priority_scores_all_{yr_cal}.csv', index=False)
-
-    # ── Build combined xr arrays (backend dim) and write NC ──────────────────
-    combined_ag_df_AUS     = pd.concat(all_ag_dfs_AUS, axis=0)
-    combined_non_ag_df_AUS = pd.concat(all_non_ag_dfs_AUS, axis=0)
-    combined_am_df_AUS     = pd.concat(all_am_dfs_AUS, axis=0)
-    combined_all_df_AUS    = pd.concat(all_priority_all_dfs_AUS, axis=0)
-
-    xr_combined_ag     = xr.concat(xr_per_backend_ag, dim='backend')
-    xr_combined_non_ag = xr.concat(xr_per_backend_non_ag, dim='backend')
-    xr_combined_am     = xr.concat(xr_per_backend_am, dim='backend')
-    xr_combined_all    = xr.concat(xr_per_backend_all, dim='backend')
-
-    # ==================== Ag Valid Layers ====================
-    valid_ag_layers = pd.MultiIndex.from_frame(combined_ag_df_AUS[['backend', 'lm', 'lu']]).sort_values()
-    valid_layers_stack_ag = (
-        xr_combined_ag.stack(layer=['backend', 'lm', 'lu'])
-        .sel(layer=valid_ag_layers)
-        .drop_vars(['region_state', 'region_NRM'], errors='ignore')
-        .compute()
-    )
-
-    # ==================== Non-Ag Valid Layers ====================
-    valid_non_ag_layers = pd.MultiIndex.from_frame(combined_non_ag_df_AUS[['backend', 'lu']]).sort_values()
-    if combined_non_ag_df_AUS['Area Weighted Score (ha)'].abs().sum() < 1:
-        valid_layers_stack_non_ag = xr.DataArray(
-            np.zeros((1, 1, data.NCELLS), dtype=np.float32),
-            dims=['backend', 'lu', 'cell'],
-            coords={
-                'backend': [settings.BIO_QUALITY_LAYERS[0]],
-                'lu': ['ALL'],
-                'cell': range(data.NCELLS),
-            },
-        ).stack(layer=['backend', 'lu'])
-    else:
-        valid_layers_stack_non_ag = (
-            xr_combined_non_ag.stack(layer=['backend', 'lu'])
-            .sel(layer=valid_non_ag_layers)
-            .drop_vars(['region_state', 'region_NRM'], errors='ignore')
-            .compute()
-        )
-
-    # ==================== Ag Management Valid Layers ====================
-    valid_am_layers = pd.MultiIndex.from_frame(combined_am_df_AUS[['backend', 'am', 'lm', 'lu']]).sort_values()
-    if combined_am_df_AUS['Area Weighted Score (ha)'].abs().sum() < 1:
-        valid_layers_stack_am = xr.DataArray(
-            np.zeros((1, 1, 1, 1, data.NCELLS), dtype=np.float32),
-            dims=['backend', 'am', 'lm', 'lu', 'cell'],
-            coords={
-                'backend': [settings.BIO_QUALITY_LAYERS[0]],
-                'am': ['ALL'],
-                'lm': ['ALL'],
-                'lu': ['ALL'],
-                'cell': range(data.NCELLS),
-            },
-        ).stack(layer=['backend', 'am', 'lm', 'lu'])
-    else:
-        valid_layers_stack_am = (
-            xr_combined_am.stack(layer=['backend', 'am', 'lm', 'lu'])
-            .sel(layer=valid_am_layers)
-            .drop_vars(['region_state', 'region_NRM'], errors='ignore')
-            .compute()
-        )
-
-    # ==================== All-Type Valid Layers ====================
-    valid_all_layers = pd.MultiIndex.from_frame(combined_all_df_AUS[['backend', 'Type']]).sort_values()
-    valid_layers_stack_all = (
-        xr_combined_all.stack(layer=['backend', 'Type'])
-        .sel(layer=valid_all_layers)
-        .drop_vars(['region_state', 'region_NRM'], errors='ignore')
-        .compute()
-    )
-
-    save2nc(valid_layers_stack_ag, Path(path) / f'xr_biodiversity_overall_priority_ag_{yr_cal}.nc')
-
-    save2nc(valid_layers_stack_non_ag, Path(path) / f'xr_biodiversity_overall_priority_non_ag_{yr_cal}.nc')
-    save2nc(valid_layers_stack_am, Path(path) / f'xr_biodiversity_overall_priority_ag_management_{yr_cal}.nc')
-    save2nc(valid_layers_stack_all, Path(path) / f'xr_biodiversity_overall_priority_all_{yr_cal}.nc')
-
-    magnitudes = {
-        'bio_quality': {
-            'ag':     get_mag(valid_layers_stack_ag),
-            'non_ag': get_mag(valid_layers_stack_non_ag),
-            'am':     get_mag(valid_layers_stack_am),
-            'all':    get_mag(valid_layers_stack_all),
-        }
+    # ── The CSVs ──
+    tables = {
+        type_name: entries.region_table(type_scores, data, yr_cal, all_dims=[dim for dim in type_scores.labels if dim != 'backend'])
+        for type_name, type_scores in scores.items()
     }
-    return (f"Biodiversity overall priority scores written for year {yr_cal}", magnitudes)
+    rename = {
+        'lu': 'Landuse',
+        'lm': 'Water_supply',
+        'am': 'Agricultural Management',
+        'Value': 'Area Weighted Score (ha)',
+        'Relative_Contribution_Percentage': 'Contribution Relative to Base Year Level (%)',
+    }
+    with_percentage = {
+        type_name: table.assign(Relative_Contribution_Percentage=table['Value'] / table['backend'].map(base_score) * 100)
+        for type_name, table in tables.items()
+    }
+    # A backend without a row of a Type (the base year: no non-ag, no ag management) gets the zero rows the report
+    # expects, at AUSTRALIA in both region levels
+    placeholder = {
+        'ag': [{'lm': 'dry', 'lu': 'Unallocated - natural land'}],
+        'non-ag': [{'lu': 'Environmental Plantings'}],
+        'ag-man': [{'am': 'ALL', 'lm': 'dry', 'lu': 'Apples'}, {'am': 'Savanna Burning', 'lm': 'dry', 'lu': 'Apples'}],
+    }
+    for type_name, rows in placeholder.items():
+        missing = [backend for backend in settings.BIO_QUALITY_LAYERS if backend not in set(with_percentage[type_name]['backend'])]
+        with_percentage[type_name] = pd.concat([with_percentage[type_name], pd.DataFrame([
+            {'backend': backend, **row, 'Year': yr_cal, 'region': 'AUSTRALIA', 'Value': 0.0, 'region_level': level, 'Relative_Contribution_Percentage': 0.0}
+            for backend in missing
+            for level in entries.REGION_LEVELS
+            for row in rows
+        ])], ignore_index=True)
+    (
+        pd.concat([
+            with_percentage['ag'].assign(Type='Agricultural Land-use'),
+            with_percentage['non-ag'].assign(Type='Non-Agricultural Land-use'),
+            with_percentage['ag-man'].assign(Type='Agricultural Management'),
+        ], axis=0)
+        .rename(columns=rename)
+        .reset_index(drop=True)
+        .replace({'dry': 'Dryland', 'irr': 'Irrigated'})
+        .to_csv(path / f'biodiversity_overall_priority_scores_{yr_cal}.csv', index=False)
+    )
+    (
+        with_percentage['all']
+        .rename(columns=rename)
+        .reset_index(drop=True)
+        .to_csv(path / f'biodiversity_overall_priority_scores_all_{yr_cal}.csv', index=False)
+    )
+
+    # ── The layers: those of the AUSTRALIA rows ──
+    for type_name, file_part in (('ag', 'ag'), ('non-ag', 'non_ag'), ('ag-man', 'ag_management'), ('all', 'all')):
+        save_australia_layers(data, scores[type_name], tables[type_name], path / f'xr_biodiversity_overall_priority_{file_part}_{yr_cal}.nc')
+
+    return f"Biodiversity overall priority scores written for year {yr_cal}"
 
 
 

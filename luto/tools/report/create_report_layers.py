@@ -898,36 +898,21 @@ def save_report_layer(raw_data_dir: str):
 
     files_bio = files.query('base_name.str.contains("biodiversity")')
     
-    bio_quality_vals = [v for lst in cell_magnitudes.get('bio_quality', {}).values() for v in lst]
     gbf3_vals        = [v for lst in cell_magnitudes.get('biodiversity_GBF3',       {}).values() for v in lst]
     gbf4_snes_vals   = [v for lst in cell_magnitudes.get('biodiversity_GBF4_SNES',  {}).values() for v in lst]
     gbf4_ecnes_vals  = [v for lst in cell_magnitudes.get('biodiversity_GBF4_ECNES', {}).values() for v in lst]
     gbf8_vals        = [v for lst in cell_magnitudes.get('biodiversity_GBF8',       {}).values() for v in lst]
-    
-    bio_min_max        = (min(bio_quality_vals),    max(bio_quality_vals))   # bio_quality always has values 
+
+    bio_min_max        = value_range(files_bio.query('base_name.str.startswith("xr_biodiversity_overall_priority")'))
     gbf3_min_max       = (min(gbf3_vals),           max(gbf3_vals))          if gbf3_vals          else bio_min_max
     gbf4_snes_min_max  = (min(gbf4_snes_vals),      max(gbf4_snes_vals))     if gbf4_snes_vals     else bio_min_max
     gbf4_ecnes_min_max = (min(gbf4_ecnes_vals),     max(gbf4_ecnes_vals))    if gbf4_ecnes_vals    else bio_min_max
     gbf8_min_max       = (min(gbf8_vals),           max(gbf8_vals))          if gbf8_vals          else bio_min_max
-    
-    
-    # Per-backend scale for the quality maps: RHI carries native 0-100 units while every other
-    # quality backend runs 0-1, so ONE shared (min, max) washes every non-RHI backend into the
-    # bottom of the colour ramp. Quantiles come from the 'all' files so each backend keeps a
-    # single scale across the Ag / NonAg / Am / All views.
-    bio_backend_min_max = {}
-    for _p in files_bio.query('base_name == "xr_biodiversity_overall_priority_all"')['path']:
-        _arr = cfxr.decode_compress_to_multi_index(xr.open_dataset(_p, chunks={}), 'layer')['data']
-        for _backend in _arr['layer'].to_index().unique(level='backend'):
-            _vals = np.asarray(_arr.sel(backend=_backend).values).ravel()
-            _vals = _vals[(_vals != 0) & np.isfinite(_vals)]
-            if _vals.size:
-                _lo, _hi = float(np.nanquantile(_vals, 0.005)), float(np.nanquantile(_vals, 0.995))
-                _prev = bio_backend_min_max.get(str(_backend))
-                bio_backend_min_max[str(_backend)] = ((min(_lo, _prev[0]), max(_hi, _prev[1]))
-                                                      if _prev else (_lo, _hi))
-        _arr.close()
-    bio_backend_min_max = bio_backend_min_max or bio_min_max
+
+    # Per-backend scale for the quality maps: RHI carries native 0-100 units while every other quality backend runs
+    # 0-1, so one shared (min, max) washes every non-RHI backend into the bottom of the colour ramp. The ranges come
+    # from the 'all' files, so each backend keeps one scale across the Ag / NonAg / Am / All views.
+    bio_backend_min_max = value_range(files_bio.query('base_name == "xr_biodiversity_overall_priority_all"'), by='backend')
 
     # Quality layers
     bio_overall_ag = files_bio.query('base_name == "xr_biodiversity_overall_priority_ag"')

@@ -181,6 +181,21 @@ def existing_capacity(data: Data, yr_cal: int) -> Entries:
 
 # ── Operations on entries ────────────────────────────────────────────────────
 
+def at_am_shares(data: Data, shares: Entries, matrices: dict) -> np.ndarray:
+    """Each ag-management share's coefficient, float32, read from {option: (lm, cell, the option's land uses in
+    data.AG_MAN_LU_DESC order)}, the layout of the economics modules' ag-management matrices; 0 for an option not in
+    `matrices`."""
+    coefficient = np.zeros(shares.cell.size, np.float32)
+    for am_idx, option in enumerate(shares.labels['am']):
+        if option not in matrices:
+            continue
+        column_of_lu = np.full(data.N_AG_LUS, -1)
+        column_of_lu[[data.DESC2AGLU[lu] for lu in data.AG_MAN_LU_DESC[option]]] = np.arange(len(data.AG_MAN_LU_DESC[option]))
+        on = shares.codes['am'] == am_idx
+        coefficient[on] = matrices[option][shares.codes['lm'][on], shares.cell[on], column_of_lu[shares.codes['lu'][on]]]
+    return coefficient
+
+
 def nonzero(entries: Entries) -> Entries:
     """The entries whose value is not 0."""
     on = entries.value != 0
