@@ -292,13 +292,15 @@ def join_layer_files(part_paths: list[Path], save_path: str | Path) -> None:
     """Join map files written by save_layers (the same layer levels) along `layer`, in the order given, into one file,
     their layers' ranges with them, and delete the parts. The parts are read one layer at a time (dask), so memory is
     one layer whatever their number."""
-    part_files = [cfxr.decode_compress_to_multi_index(xr.open_dataset(part_path, chunks={}), 'layer') for part_path in part_paths]
+    opened = [xr.open_dataset(part_path, chunks={}) for part_path in part_paths]              # the files, closed below
+    part_files = [cfxr.decode_compress_to_multi_index(part_file, 'layer') for part_file in opened]
     save2nc(
         xr.concat([part_file['data'] for part_file in part_files], dim='layer'),
         save_path,
         np.concatenate([part_file['value_range'].values for part_file in part_files]),
     )
-    for part_file, part_path in zip(part_files, part_paths):
+    # The decoded datasets are new objects: closing them leaves the files open, and Windows will not delete an open file
+    for part_file, part_path in zip(opened, part_paths):
         part_file.close()
         Path(part_path).unlink()
 
