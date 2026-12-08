@@ -1204,8 +1204,9 @@ def write_economics(data: Data, yr_cal: int, path: str | Path) -> str:
     # ag -> ag (not the base year): Σ over sources of each cost component x the moved share, on the target (lm, lu)
     types, parts = [], []                                            # (Type, lm, lu, cell, AUD a year)
     if yr_cal_sim_pre is not None:
+        delta_ag2ag = data.delta_dvars_ag2ag[yr_cal]                                         # read once: every read of a SparseYears builds the year's dense arrays
         for (from_m, from_j), source_cells in ag_transitions.get_base_dvar_mj_cell_map(data, yr_cal_sim_pre).items():
-            moved_share = data.delta_dvars_ag2ag[yr_cal][(from_m, from_j)]                # (lm, source cell, lu)
+            moved_share = delta_ag2ag[(from_m, from_j)]                                      # (lm, source cell, lu)
             to_m, local, to_j = np.nonzero(moved_share)
             if local.size == 0:
                 continue
@@ -1390,10 +1391,11 @@ def write_economics(data: Data, yr_cal: int, path: str | Path) -> str:
     lu, cell, value = [np.zeros(0, np.int64)], [np.zeros(0, np.int64)], [np.zeros(0)]
     if yr_cal_sim_pre is not None:
         source_cells = ag_transitions.get_base_dvar_mj_cell_map(data, yr_cal_sim_pre)
+        delta_ag2nonag = data.delta_dvars_ag2nonag[yr_cal]                    # read once: every read of a SparseYears builds the year's dense arrays
         for lu_name, per_source in non_ag_transitions.get_transition_matrix_ag2nonag(data, yr_cal_sim_pre, yr_cal).items():
             k = data.NON_AGRICULTURAL_LANDUSES.index(lu_name)
             for (from_m, from_j), cost in per_source.items():                 # cost: (source cell,)
-                paid = cost * data.delta_dvars_ag2nonag[yr_cal][(from_m, from_j)][:, k] / gap
+                paid = cost * delta_ag2nonag[(from_m, from_j)][:, k] / gap
                 moved = np.nonzero(paid)[0]
                 lu.append(np.full(moved.size, k))
                 cell.append(source_cells[(from_m, from_j)][moved])
@@ -1575,8 +1577,9 @@ def write_transition_ag2ag(data: Data, yr_cal: int, path: str | Path, yr_cal_sim
             simulated_years = sorted(data.lumaps)
             yr_cal_sim_pre = simulated_years[simulated_years.index(yr_cal) - 1]
         w_mrj = ag_water.get_wreq_matrices(data, yr_idx)                                  # ML/cell
+        delta_ag2ag = data.delta_dvars_ag2ag[yr_cal]                                      # read once: every read of a SparseYears builds the year's dense arrays
         for (from_m, from_j), cells in ag_transitions.get_base_dvar_mj_cell_map(data, yr_cal_sim_pre).items():
-            delta = data.delta_dvars_ag2ag[yr_cal][(from_m, from_j)]                     # (to lm, the source's cells, to lu)
+            delta = delta_ag2ag[(from_m, from_j)]                                         # (to lm, the source's cells, to lu)
             to_m, r, to_j = np.nonzero(delta)
             flows.append((from_m, from_j, cells, to_m, r, to_j, delta[to_m, r, to_j]))
 
@@ -1691,8 +1694,9 @@ def write_transition_ag2nonag(data: Data, yr_cal: int, path: str | Path, yr_cal_
         cost_by_lu = non_ag_transitions.get_transition_matrix_ag2nonag(data, yr_cal_sim_pre, yr_cal, separate=True)  # {non-ag lu: {(from lm, from lu): {Cost-type: (the source's cells,)}}}
         ghg_rk = non_ag_ghg.get_ghg_matrix(data, ag_ghg.get_ghg_matrices(data, yr_idx, aggregate=True)).astype(np.float32)
         water_rk = non_ag_water.get_w_net_yield_matrix(data, ag_water.get_wreq_matrices(data, yr_idx), yr_idx).astype(np.float32)
+        delta_ag2nonag = data.delta_dvars_ag2nonag[yr_cal]                                # read once: every read of a SparseYears builds the year's dense arrays
         for (from_m, from_j), cells in ag_transitions.get_base_dvar_mj_cell_map(data, yr_cal_sim_pre).items():
-            delta = data.delta_dvars_ag2nonag[yr_cal][(from_m, from_j)]                  # (the source's cells, to non-ag lu)
+            delta = delta_ag2nonag[(from_m, from_j)]                                      # (the source's cells, to non-ag lu)
             r, to_k = np.nonzero(delta)
             flows.append((from_m, from_j, cells, np.zeros_like(r), r, to_k, delta[r, to_k]))   # to lm: 'dry'
 
@@ -2176,8 +2180,9 @@ def write_ghg(data: Data, yr_cal: int, path: str | Path) -> str:
         yr_cal_sim_pre = simulated_years[simulated_years.index(yr_cal) - 1]
         gap = get_year_gap(data, yr_cal)
         types, parts = [], []                                        # (Type, lm, lu, cell, t CO2e a year)
+        delta_ag2ag = data.delta_dvars_ag2ag[yr_cal]                 # read once: every read of a SparseYears builds the year's dense arrays
         for (from_m, from_j), source_cells in ag_transitions.get_base_dvar_mj_cell_map(data, yr_cal_sim_pre).items():
-            moved_share = data.delta_dvars_ag2ag[yr_cal][(from_m, from_j)]                # (lm, source cell, lu)
+            moved_share = delta_ag2ag[(from_m, from_j)]                                      # (lm, source cell, lu)
             to_m, local, to_j = np.nonzero(moved_share)
             if local.size == 0:
                 continue

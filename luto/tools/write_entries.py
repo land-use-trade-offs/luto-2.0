@@ -124,9 +124,10 @@ def am_shares(data: Data, yr_cal: int) -> Entries:
     An option's dvar holds its own land uses in the order of `data.AG_MAN_LU_DESC[option]`,
     or every ag land use (then its columns are read at those land uses)."""
     parts = []
+    ag_man_dvars = data.ag_man_dvars[yr_cal]                                  # read once: every read of a SparseYears builds the year's dense arrays
     for am_idx, (option, lu_names) in enumerate(data.AG_MAN_LU_DESC.items()):
         lu_codes = np.array([data.DESC2AGLU[lu] for lu in lu_names])
-        dvar = data.ag_man_dvars[yr_cal][option]                              # (lm, cell, the option's columns)
+        dvar = ag_man_dvars[option]                                           # (lm, cell, the option's columns)
         if dvar.shape[-1] != len(lu_names):                                   # every ag land use: the option's columns
             dvar = dvar[:, :, lu_codes]
         lm, cell, column = np.nonzero(dvar)
