@@ -2611,33 +2611,51 @@ def write_biodiversity_GBF2_scores(data: Data, yr_cal: int, path: str | Path) ->
 
 
 
-def write_GBF_item_scores(
-    data: Data,
-    yr_cal: int,
-    path: Path,
-    family: str,
-    item: str,
-    items: list,
-    layer_of,
-    targets: pd.DataFrame,
-    target_nrm: pd.DataFrame,
-    renames: dict,
-    sum_renames: dict,
-) -> None:
-    """The scores of a GBF3 / GBF4 family (GBF3_NVIS, GBF4_SNES, GBF4_ECNES) for every item of it (a vegetation group,
-    a species, a community): share x the habitat contribution of what it holds (habitat_contribution) x the item's
-    layer at the cell (ha; savanna-burning cells x BIO_CONTRIBUTION_LDS). An item reads only its own cells
-    (entries.at_cells).
-      item       : the item's column name ('group' / 'species'), the first level of every layer
-      items      : the items, sorted: their order in the map files (scored 10 at a time)
-      layer_of   : the item's layer, item name -> the sparse (cell) DataArray of the family's LAYERS_ALL
-      targets    : the family's targets table (region_level 'NRM' / 'STATE', region, item, NATURAL_OUT_LUTO_HA, ALL_HA):
-                   the base scores
-      target_nrm : (region, item, TARGET_INSIDE_SCORE), the solver's targets inside LUTO
-      renames, sum_renames : the family's own column names in its two CSVs
-    Two CSVs (per Type and per Sum Type, both region levels and AUSTRALIA, with the base scores) and four map files,
-    one per Type, every item's layers, the item the first level of `layer` (GBF8's shape). Every non-zero row and layer
-    is written: the report applies its display cut. A snapshot of the year (a stock), not annualised."""
+def write_biodiversity_GBF3_NVIS_scores(data: Data, yr_cal: int, path: str | Path) -> str:
+    """The GBF3 NVIS scores of the vegetation groups: share x the habitat contribution of what the cell holds (habitat_contribution)
+    x the item's layer at the cell (ha; savanna-burning cells x BIO_CONTRIBUTION_LDS); an item reads only its own
+    cells (entries.at_cells). Written whenever WRITE_GBF3_NVIS is not 'off', independently of the target; 'selected'
+    narrows the groups to those the solver constrained. Two CSVs (per Type and per Sum Type, both region levels and
+    AUSTRALIA, with the base scores) and four map files, one per Type, every item's layers, the item the first level
+    of `layer` (GBF8's shape). Every non-zero row and layer is written: the report applies its display cut. A snapshot
+    of the year (a stock), not annualised. See docs/FINDINGS.md, 20260530 ('Biodiversity report fixes')."""
+    if settings.WRITE_GBF3_NVIS == 'off':
+        return f"Skipping Biodiversity GBF3 NVIS scores for year {yr_cal} as `WRITE_GBF3_NVIS` is set to 'off'"
+    path = Path(path)
+    write_setting = settings.WRITE_GBF3_NVIS
+
+    # ── The groups, their targets and layers, the targets inside LUTO, the CSV column names ──
+    item = 'group'
+    targets = (
+        pd.read_csv(settings.INPUT_DIR + "/BIODIVERSITY_GBF3_NVIS_SCORES_AND_TARGETS.csv")
+        .rename(columns={'species': 'group'})
+        .query('region_level in ["NRM", "STATE"]')
+        .query(f"sheet_name == '{settings.GBF3_NVIS_TARGET_CLASS}'")
+        .query(f"resfactor == {settings.RESFACTOR}")
+    )
+    layers_all = data.GBF3_NVIS_LAYERS_ALL                              # (group, cell)
+    presence = {}
+    target_inside = data.get_GBF3_NVIS_limit_score_inside_LUTO_by_yr(yr_cal)
+    renames = {'group': 'Vegetation Group'}
+    sum_renames = {'group': 'Vegetation Group'}
+
+    items = sorted(targets[item].unique())                                  # their order in the map files (scored 10 at a time)
+    if write_setting == 'selected':
+        selected = set(data.get_NVIS_targets_df()['group'])                 # BIO_GBF3_NVIS_SEL is built only when the target
+                                                                            # is on: the selection is re-derived here
+        items = [name for name in items if name in selected]
+        if not items:
+            cause = ("`GBF3_NVIS_TARGET` is 'off', so nothing is constrained — use 'all' to write every item"
+                     if settings.GBF3_NVIS_TARGET == 'off' else
+                     "check GBF3_NVIS_REGION_MODE / GBF3_NVIS_SEL_REGION_TARGETS / GBF3_NVIS_MIN_AREA_HA")
+            return (f"Skipping Biodiversity GBF3 NVIS scores for year {yr_cal}: `WRITE_GBF3_NVIS` is "
+                    f"'selected' but no groups are selected — {cause}")
+    target_nrm = (                                                          # (region, item, TARGET_INSIDE_SCORE)
+        target_inside
+        .to_series().groupby(['region', item]).sum()
+        .reset_index(name='TARGET_INSIDE_SCORE')
+    )
+
     contribution = habitat_contribution(data, yr_cal)
     index = {type_name: entries.cell_index(part, data.NCELLS) for type_name, part in contribution.items()}
     sum_types = {
@@ -2648,7 +2666,7 @@ def write_GBF_item_scores(
 
     def item_scores(item_idx: int) -> dict:
         """The item's scores {Type: Entries} and {'Sum': Entries over Type}, the item the first dim."""
-        layer_r = data.block_mean(layer_of(items[item_idx]).data.todense().astype(np.float32))
+        layer_r = data.block_mean(layers_all.sel({item: items[item_idx], **presence}).data.todense().astype(np.float32))
         layer_r = (np.where(data.SAVBURN_ELIGIBLE.values, layer_r * settings.BIO_CONTRIBUTION_LDS, layer_r) * data.REAL_AREA.values).astype(np.float32)
         cells = np.flatnonzero(layer_r)
         scores = {}
@@ -2700,7 +2718,7 @@ def write_GBF_item_scores(
             yield from entries.layers(scores, valid, data.NCELLS)
 
     for type_name, file_part in file_parts.items():
-        save_path = path / f'xr_biodiversity_{family}_{file_part}_{yr_cal}.nc'
+        save_path = path / f'xr_biodiversity_GBF3_NVIS_{file_part}_{yr_cal}.nc'
         if layer_parts[type_name]:
             save_layers(
                 layer_parts[type_name][0][0].append([valid for valid, _ in layer_parts[type_name][1:]]),
@@ -2797,7 +2815,7 @@ def write_GBF_item_scores(
         .reset_index(drop=True)
         .replace({'dry': 'Dryland', 'irr': 'Irrigated'})
         .query('abs(`Area Weighted Score (ha)`) > 0')
-        .to_csv(path / f'biodiversity_{family}_scores_{yr_cal}.csv', index=False)
+        .to_csv(path / f'biodiversity_GBF3_NVIS_scores_{yr_cal}.csv', index=False)
     )
     (
         pd.concat([
@@ -2806,123 +2824,434 @@ def write_GBF_item_scores(
         ], axis=0, ignore_index=True)
         .rename(columns=sum_renames)
         .query('abs(`Area Weighted Score (ha)`) > 0')
-        .to_csv(path / f'biodiversity_{family}_sum_scores_{yr_cal}.csv', index=False)
+        .to_csv(path / f'biodiversity_GBF3_NVIS_sum_scores_{yr_cal}.csv', index=False)
     )
+    return f"Biodiversity GBF3 NVIS scores written for year {yr_cal}"
 
-
-def write_biodiversity_GBF3_NVIS_scores(data: Data, yr_cal: int, path: str | Path) -> str:
-    """The GBF3 NVIS scores of every vegetation group (write_GBF_item_scores). Written whenever WRITE_GBF3_NVIS is not
-    'off', independently of GBF3_NVIS_TARGET; 'selected' narrows them to the groups the solver constrained.
-    See docs/FINDINGS.md, 20260530 ('Biodiversity report fixes')."""
-    if settings.WRITE_GBF3_NVIS == 'off':
-        return f"Skipping Biodiversity GBF3 NVIS scores for year {yr_cal} as `WRITE_GBF3_NVIS` is set to 'off'"
-    targets = (
-        pd.read_csv(settings.INPUT_DIR + "/BIODIVERSITY_GBF3_NVIS_SCORES_AND_TARGETS.csv")
-        .rename(columns={'species': 'group'})
-        .query('region_level in ["NRM", "STATE"]')
-        .query(f"sheet_name == '{settings.GBF3_NVIS_TARGET_CLASS}'")
-        .query(f"resfactor == {settings.RESFACTOR}")
-    )
-    groups = sorted(targets['group'].unique())
-    if settings.WRITE_GBF3_NVIS == 'selected':
-        # NVIS has no always-present attribute for the selected set (BIO_GBF3_NVIS_SEL is built only when the target is
-        # on), so it is re-derived here; with the target off there is no selection to write
-        selected = set(data.get_NVIS_targets_df()['group'])
-        groups = [group for group in groups if group in selected]
-        if not groups:
-            cause = ("`GBF3_NVIS_TARGET` is 'off', so no groups are constrained — use 'all' to write "
-                     "every group" if settings.GBF3_NVIS_TARGET == 'off' else
-                     "check GBF3_NVIS_REGION_MODE / GBF3_NVIS_SEL_REGION_TARGETS / GBF3_NVIS_MIN_AREA_HA")
-            return (f"Skipping Biodiversity GBF3 NVIS scores for year {yr_cal}: `WRITE_GBF3_NVIS` is "
-                    f"'selected' but no vegetation groups are selected — {cause}")
-    write_GBF_item_scores(
-        data,
-        yr_cal,
-        Path(path),
-        family='GBF3_NVIS',
-        item='group',
-        items=groups,
-        layer_of=lambda group: data.GBF3_NVIS_LAYERS_ALL.sel(group=group),
-        targets=targets,
-        target_nrm=(
-            data.get_GBF3_NVIS_limit_score_inside_LUTO_by_yr(yr_cal)
-            .to_series().groupby(['region', 'group']).sum()
-            .reset_index(name='TARGET_INSIDE_SCORE')
-        ),
-        renames={'group': 'Vegetation Group'},
-        sum_renames={'group': 'Vegetation Group'},
-    )
-    return f"Biodiversity GBF3 scores written for year {yr_cal}"
 
 
 def write_biodiversity_GBF4_SNES_scores(data: Data, yr_cal: int, path: str | Path) -> str:
-    """The GBF4 SNES scores of every species (write_GBF_item_scores), at GBF4_SNES_PRESENCE_CLASS. Written whenever
-    WRITE_GBF4_SNES is not 'off', independently of GBF4_TARGET_SNES; 'selected' narrows them to the species the
-    solver constrained. See docs/FINDINGS.md, 20260530 ('Biodiversity report fixes')."""
+    """The GBF4 SNES scores of the species, at GBF4_SNES_PRESENCE_CLASS: share x the habitat contribution of what the cell holds (habitat_contribution)
+    x the item's layer at the cell (ha; savanna-burning cells x BIO_CONTRIBUTION_LDS); an item reads only its own
+    cells (entries.at_cells). Written whenever WRITE_GBF4_SNES is not 'off', independently of the target; 'selected'
+    narrows the species to those the solver constrained. Two CSVs (per Type and per Sum Type, both region levels and
+    AUSTRALIA, with the base scores) and four map files, one per Type, every item's layers, the item the first level
+    of `layer` (GBF8's shape). Every non-zero row and layer is written: the report applies its display cut. A snapshot
+    of the year (a stock), not annualised. See docs/FINDINGS.md, 20260530 ('Biodiversity report fixes')."""
     if settings.WRITE_GBF4_SNES == 'off':
         return f"Skipping Biodiversity GBF4 SNES scores for year {yr_cal} as `WRITE_GBF4_SNES` is set to 'off'"
+    path = Path(path)
+    write_setting = settings.WRITE_GBF4_SNES
+
+    # ── The species, their targets and layers, the targets inside LUTO, the CSV column names ──
+    item = 'species'
     targets = data.get_SNES_targets_df(include_all=True).rename(columns={'SCIENTIFIC_NAME': 'species'})
-    species = sorted(targets['species'].unique())
-    if settings.WRITE_GBF4_SNES == 'selected':
+    layers_all = data.GBF4_SNES_LAYERS_ALL                              # (species, presence, cell)
+    presence = {'presence': settings.GBF4_SNES_PRESENCE_CLASS}
+    target_inside = data.get_GBF4_SNES_target_inside_LUTO_by_year(yr_cal)
+    renames = {'Target_by_Percent': 'Target by Percent (%)'}
+    sum_renames = {}
+
+    items = sorted(targets[item].unique())                                  # their order in the map files (scored 10 at a time)
+    if write_setting == 'selected':
         selected = set(data.GBF4_SNES_META['SCIENTIFIC_NAME'])
-        species = [name for name in species if name in selected]
-        if not species:
+        items = [name for name in items if name in selected]
+        if not items:
+            cause = ("`GBF4_TARGET_SNES` is 'off', so nothing is constrained — use 'all' to write every item"
+                     if settings.GBF4_TARGET_SNES == 'off' else
+                     "check GBF4_SNES_REGION_MODE / GBF4_SNES_SEL_REGION_TARGETS / GBF4_SNES_MIN_AREA_HA")
             return (f"Skipping Biodiversity GBF4 SNES scores for year {yr_cal}: `WRITE_GBF4_SNES` is "
-                    f"'selected' but no species are selected — check GBF4_SNES_REGION_MODE / "
-                    f"GBF4_SNES_SEL_REGION_TARGETS / GBF4_SNES_MIN_AREA_HA")
-    write_GBF_item_scores(
-        data,
-        yr_cal,
-        Path(path),
-        family='GBF4_SNES',
-        item='species',
-        items=species,
-        layer_of=lambda name: data.GBF4_SNES_LAYERS_ALL.sel(species=name, presence=settings.GBF4_SNES_PRESENCE_CLASS),
-        targets=targets,
-        target_nrm=(
-            data.get_GBF4_SNES_target_inside_LUTO_by_year(yr_cal)
-            .to_series().groupby(['region', 'species']).sum()
-            .reset_index(name='TARGET_INSIDE_SCORE')
-        ),
-        renames={'Target_by_Percent': 'Target by Percent (%)'},
-        sum_renames={},
+                    f"'selected' but no species are selected — {cause}")
+    target_nrm = (                                                          # (region, item, TARGET_INSIDE_SCORE)
+        target_inside
+        .to_series().groupby(['region', item]).sum()
+        .reset_index(name='TARGET_INSIDE_SCORE')
+    )
+
+    contribution = habitat_contribution(data, yr_cal)
+    index = {type_name: entries.cell_index(part, data.NCELLS) for type_name, part in contribution.items()}
+    sum_types = {
+        'Agricultural Land-use': 'ag',
+        'Non-Agricultural Land-use': 'non-ag',
+        'Agricultural Management': 'ag-man',
+    }
+
+    def item_scores(item_idx: int) -> dict:
+        """The item's scores {Type: Entries} and {'Sum': Entries over Type}, the item the first dim."""
+        layer_r = data.block_mean(layers_all.sel({item: items[item_idx], **presence}).data.todense().astype(np.float32))
+        layer_r = (np.where(data.SAVBURN_ELIGIBLE.values, layer_r * settings.BIO_CONTRIBUTION_LDS, layer_r) * data.REAL_AREA.values).astype(np.float32)
+        cells = np.flatnonzero(layer_r)
+        scores = {}
+        for type_name, part in contribution.items():
+            at = entries.at_cells(part, index[type_name], cells)
+            scored = entries.nonzero(at._replace(value=at.value * layer_r[at.cell]))
+            scores[type_name] = entries.Entries(
+                labels={item: items, **scored.labels},
+                codes={item: np.full(scored.cell.size, item_idx), **scored.codes},
+                cell=scored.cell,
+                value=scored.value,
+            )
+        scores['Sum'] = entries.concat(*(
+            entries.Entries(
+                labels={item: items, 'Type': list(sum_types.values())},
+                codes={item: scores[type_name].codes[item], 'Type': np.full(scores[type_name].cell.size, type_idx)},
+                cell=scores[type_name].cell,
+                value=scores[type_name].value,
+            )
+            for type_idx, type_name in enumerate(sum_types)
+        ))
+        return scores
+
+    # ── Batches of 10 items: the region tables, and the scores behind the layers of the AUSTRALIA rows (sparse, held
+    #    to the end); then one map file per Type, written once (save_layers) ──
+    file_parts = {
+        'Agricultural Land-use': 'ag',
+        'Non-Agricultural Land-use': 'non_ag',
+        'Agricultural Management': 'ag_management',
+        'Sum': 'sum',
+    }
+    tables = {type_name: [] for type_name in file_parts}
+    layer_parts = {type_name: [] for type_name in file_parts}                # [(valid layers, their scores)] per batch
+    batches = np.array_split(np.arange(len(items)), np.arange(10, len(items), 10))
+    for batch in batches:
+        batch_scores = [item_scores(item_idx) for item_idx in batch]
+        for type_name in file_parts:
+            scores = entries.concat(*(item_score[type_name] for item_score in batch_scores))
+            dims = [dim for dim in scores.labels if dim != item]
+            table = entries.region_table(scores, data, yr_cal, all_dims=dims, zero_rows=False)   # per batch: the CSV holds every batch
+            tables[type_name].append(table)
+            valid = entries.australia_layers(table, [item] + dims)
+            if not valid.empty:
+                layer_parts[type_name].append((valid, scores))
+    def batch_layers(parts: list):
+        """The layers of every batch, in order; a batch's scores are dropped once its layers are taken."""
+        while parts:
+            valid, scores = parts.pop(0)
+            yield from entries.layers(scores, valid, data.NCELLS)
+
+    for type_name, file_part in file_parts.items():
+        save_path = path / f'xr_biodiversity_GBF4_SNES_{file_part}_{yr_cal}.nc'
+        if layer_parts[type_name]:
+            save_layers(
+                layer_parts[type_name][0][0].append([valid for valid, _ in layer_parts[type_name][1:]]),
+                batch_layers(layer_parts[type_name]),
+                data.NCELLS,
+                save_path,
+            )
+        else:                                                               # no item scores here: one zero layer keeps the file the report reads
+            dims = ['Type'] if type_name == 'Sum' else list(contribution[type_name].labels)
+            save_layers(
+                pd.MultiIndex.from_tuples([(items[0],) + ('ALL',) * len(dims)], names=[item] + dims),
+                [np.zeros(data.NCELLS, np.float32)],
+                data.NCELLS,
+                save_path,
+            )
+
+    # ── The base scores per (region level, region, item); AUSTRALIA from the NRM rows (no NRM + state double count) ──
+    per_level = (
+        targets
+        .groupby(['region_level', 'region', item], sort=True)[['NATURAL_OUT_LUTO_HA', 'ALL_HA']]
+        .sum()
+        .reset_index()
+        .rename(columns={'NATURAL_OUT_LUTO_HA': 'BASE_OUTSIDE_SCORE', 'ALL_HA': 'BASE_TOTAL_SCORE'})
+        .query("region_level in ['NRM', 'STATE']")
+        .replace({'region_level': {'NRM': 'region_NRM', 'STATE': 'region_state'}})
+    )
+    australia_base = per_level.query("region_level == 'region_NRM'").groupby(item, as_index=False)[['BASE_OUTSIDE_SCORE', 'BASE_TOTAL_SCORE']].sum()
+    baseline = pd.concat([
+        per_level,
+        australia_base.assign(region='AUSTRALIA', region_level='region_NRM'),
+        australia_base.assign(region='AUSTRALIA', region_level='region_state'),
+    ], ignore_index=True)
+    all_ha = (                                                                          # every item's pre-1750 area in the region
+        baseline.groupby(['region', 'region_level'], as_index=False)['BASE_TOTAL_SCORE']
+        .sum()
+        .rename(columns={'BASE_TOTAL_SCORE': 'ALL_HA'})
+    )
+
+    # ── The targets inside LUTO, at every level ('AUSTRALIA' rows of an AUSTRALIA-mode target dropped: re-added below) ──
+    nrm_to_state = pd.DataFrame({'region': data.REGION_NRM_NAME, 'region_state': data.REGION_STATE_NAME}).drop_duplicates()
+    target_state = (
+        target_nrm.merge(nrm_to_state, on='region')
+        .groupby(['region_state', item], as_index=False)['TARGET_INSIDE_SCORE'].sum()
+        .rename(columns={'region_state': 'region'})
+    )
+    target_australia = target_nrm.groupby(item, as_index=False)['TARGET_INSIDE_SCORE'].sum()
+    all_targets = pd.concat([
+        target_nrm.query("region != 'AUSTRALIA'").assign(region_level='region_NRM'),
+        target_state.query("region != 'AUSTRALIA'").assign(region_level='region_state'),
+        target_australia.assign(region='AUSTRALIA', region_level='region_NRM'),
+        target_australia.assign(region='AUSTRALIA', region_level='region_state'),
+    ], ignore_index=True)
+
+    def with_base(rows: pd.DataFrame, with_targets: bool) -> pd.DataFrame:
+        """The rows with their base scores (rows without one dropped), ALL_HA, the share of the base total (%) and,
+        with_targets, the target inside LUTO and the target as a share of the base total (%)."""
+        rows = (
+            rows
+            .merge(baseline, on=['region', item, 'region_level'], how='inner')
+            .merge(all_ha, on=['region', 'region_level'], how='left')
+        )
+        rows['Relative_Contribution_Percentage'] = rows['Area Weighted Score (ha)'] / rows['BASE_TOTAL_SCORE'] * 100
+        if with_targets:
+            rows = rows.merge(all_targets, on=['region', item, 'region_level'], how='left')
+            rows['TARGET_INSIDE_SCORE'] = rows['TARGET_INSIDE_SCORE'].fillna(0)
+            rows['Target_by_Percent'] = np.where(
+                rows['TARGET_INSIDE_SCORE'] > 0,
+                (rows['TARGET_INSIDE_SCORE'] + rows['BASE_OUTSIDE_SCORE']) / rows['BASE_TOTAL_SCORE'] * 100,
+                np.nan,
+            )
+        return rows
+
+    outside = baseline[['region', item, 'region_level']].assign(**{'Area Weighted Score (ha)': baseline['BASE_OUTSIDE_SCORE']}, Year=yr_cal, Type='Outside LUTO study area')
+
+    # ── The CSVs ──
+    (
+        pd.concat(
+            [
+                with_base(pd.concat(tables[type_name], ignore_index=True).rename(columns={'Value': 'Area Weighted Score (ha)'}).assign(Type=type_name), with_targets=True)
+                for type_name in sum_types
+            ] + [
+                with_base(outside.assign(lu='Outside LUTO study area'), with_targets=True)                     # the outside rows under every (am, lm)
+                .merge(pd.MultiIndex.from_product([['ALL'] + sorted(data.AG_MAN_LU_DESC), ['ALL', 'dry', 'irr']], names=['am', 'lm']).to_frame(index=False), how='cross')
+            ],
+            axis=0,
+        )
+        .rename(columns={
+            'lu': 'Landuse',
+            'lm': 'Water_supply',
+            'am': 'Agricultural Management',
+            'Relative_Contribution_Percentage': 'Contribution Relative to Pre-1750 Level (%)',
+            **renames,
+        })
+        .reset_index(drop=True)
+        .replace({'dry': 'Dryland', 'irr': 'Irrigated'})
+        .query('abs(`Area Weighted Score (ha)`) > 0')
+        .to_csv(path / f'biodiversity_GBF4_SNES_scores_{yr_cal}.csv', index=False)
+    )
+    (
+        pd.concat([
+            with_base(pd.concat(tables['Sum'], ignore_index=True).rename(columns={'Value': 'Area Weighted Score (ha)'}), with_targets=False),
+            with_base(outside, with_targets=False),
+        ], axis=0, ignore_index=True)
+        .rename(columns=sum_renames)
+        .query('abs(`Area Weighted Score (ha)`) > 0')
+        .to_csv(path / f'biodiversity_GBF4_SNES_sum_scores_{yr_cal}.csv', index=False)
     )
     return f"Biodiversity GBF4 SNES scores written for year {yr_cal}"
 
 
+
 def write_biodiversity_GBF4_ECNES_scores(data: Data, yr_cal: int, path: str | Path) -> str:
-    """The GBF4 ECNES scores of every community (write_GBF_item_scores), at GBF4_ECNES_PRESENCE_CLASS. Written whenever
-    WRITE_GBF4_ECNES is not 'off', independently of GBF4_TARGET_ECNES; 'selected' narrows them to the communities the
-    solver constrained. See docs/FINDINGS.md, 20260530 ('Biodiversity report fixes')."""
+    """The GBF4 ECNES scores of the communities, at GBF4_ECNES_PRESENCE_CLASS: share x the habitat contribution of what the cell holds (habitat_contribution)
+    x the item's layer at the cell (ha; savanna-burning cells x BIO_CONTRIBUTION_LDS); an item reads only its own
+    cells (entries.at_cells). Written whenever WRITE_GBF4_ECNES is not 'off', independently of the target; 'selected'
+    narrows the communities to those the solver constrained. Two CSVs (per Type and per Sum Type, both region levels and
+    AUSTRALIA, with the base scores) and four map files, one per Type, every item's layers, the item the first level
+    of `layer` (GBF8's shape). Every non-zero row and layer is written: the report applies its display cut. A snapshot
+    of the year (a stock), not annualised. See docs/FINDINGS.md, 20260530 ('Biodiversity report fixes')."""
     if settings.WRITE_GBF4_ECNES == 'off':
         return f"Skipping Biodiversity GBF4 ECNES scores for year {yr_cal} as `WRITE_GBF4_ECNES` is set to 'off'"
+    path = Path(path)
+    write_setting = settings.WRITE_GBF4_ECNES
+
+    # ── The communities, their targets and layers, the targets inside LUTO, the CSV column names ──
+    item = 'species'
     targets = data.get_ECNES_targets_df(include_all=True).rename(columns={'COMMUNITY': 'species'})
-    communities = sorted(targets['species'].unique())
-    if settings.WRITE_GBF4_ECNES == 'selected':
+    layers_all = data.GBF4_ECNES_LAYERS_ALL                             # (species, presence, cell)
+    presence = {'presence': settings.GBF4_ECNES_PRESENCE_CLASS}
+    target_inside = data.get_GBF4_ECNES_target_inside_LUTO_by_year(yr_cal)
+    renames = {'Target_by_Percent': 'Target by Percent (%)'}
+    sum_renames = {}
+
+    items = sorted(targets[item].unique())                                  # their order in the map files (scored 10 at a time)
+    if write_setting == 'selected':
         selected = set(data.GBF4_ECNES_META['COMMUNITY'])
-        communities = [name for name in communities if name in selected]
-        if not communities:
+        items = [name for name in items if name in selected]
+        if not items:
+            cause = ("`GBF4_TARGET_ECNES` is 'off', so nothing is constrained — use 'all' to write every item"
+                     if settings.GBF4_TARGET_ECNES == 'off' else
+                     "check GBF4_ECNES_REGION_MODE / GBF4_ECNES_SEL_REGION_TARGETS / GBF4_ECNES_MIN_AREA_HA")
             return (f"Skipping Biodiversity GBF4 ECNES scores for year {yr_cal}: `WRITE_GBF4_ECNES` is "
-                    f"'selected' but no communities are selected — check GBF4_ECNES_REGION_MODE / "
-                    f"GBF4_ECNES_SEL_REGION_TARGETS / GBF4_ECNES_MIN_AREA_HA")
-    write_GBF_item_scores(
-        data,
-        yr_cal,
-        Path(path),
-        family='GBF4_ECNES',
-        item='species',
-        items=communities,
-        layer_of=lambda name: data.GBF4_ECNES_LAYERS_ALL.sel(species=name, presence=settings.GBF4_ECNES_PRESENCE_CLASS),
-        targets=targets,
-        target_nrm=(
-            data.get_GBF4_ECNES_target_inside_LUTO_by_year(yr_cal)
-            .to_series().groupby(['region', 'species']).sum()
-            .reset_index(name='TARGET_INSIDE_SCORE')
-        ),
-        renames={'Target_by_Percent': 'Target by Percent (%)'},
-        sum_renames={},
+                    f"'selected' but no communities are selected — {cause}")
+    target_nrm = (                                                          # (region, item, TARGET_INSIDE_SCORE)
+        target_inside
+        .to_series().groupby(['region', item]).sum()
+        .reset_index(name='TARGET_INSIDE_SCORE')
+    )
+
+    contribution = habitat_contribution(data, yr_cal)
+    index = {type_name: entries.cell_index(part, data.NCELLS) for type_name, part in contribution.items()}
+    sum_types = {
+        'Agricultural Land-use': 'ag',
+        'Non-Agricultural Land-use': 'non-ag',
+        'Agricultural Management': 'ag-man',
+    }
+
+    def item_scores(item_idx: int) -> dict:
+        """The item's scores {Type: Entries} and {'Sum': Entries over Type}, the item the first dim."""
+        layer_r = data.block_mean(layers_all.sel({item: items[item_idx], **presence}).data.todense().astype(np.float32))
+        layer_r = (np.where(data.SAVBURN_ELIGIBLE.values, layer_r * settings.BIO_CONTRIBUTION_LDS, layer_r) * data.REAL_AREA.values).astype(np.float32)
+        cells = np.flatnonzero(layer_r)
+        scores = {}
+        for type_name, part in contribution.items():
+            at = entries.at_cells(part, index[type_name], cells)
+            scored = entries.nonzero(at._replace(value=at.value * layer_r[at.cell]))
+            scores[type_name] = entries.Entries(
+                labels={item: items, **scored.labels},
+                codes={item: np.full(scored.cell.size, item_idx), **scored.codes},
+                cell=scored.cell,
+                value=scored.value,
+            )
+        scores['Sum'] = entries.concat(*(
+            entries.Entries(
+                labels={item: items, 'Type': list(sum_types.values())},
+                codes={item: scores[type_name].codes[item], 'Type': np.full(scores[type_name].cell.size, type_idx)},
+                cell=scores[type_name].cell,
+                value=scores[type_name].value,
+            )
+            for type_idx, type_name in enumerate(sum_types)
+        ))
+        return scores
+
+    # ── Batches of 10 items: the region tables, and the scores behind the layers of the AUSTRALIA rows (sparse, held
+    #    to the end); then one map file per Type, written once (save_layers) ──
+    file_parts = {
+        'Agricultural Land-use': 'ag',
+        'Non-Agricultural Land-use': 'non_ag',
+        'Agricultural Management': 'ag_management',
+        'Sum': 'sum',
+    }
+    tables = {type_name: [] for type_name in file_parts}
+    layer_parts = {type_name: [] for type_name in file_parts}                # [(valid layers, their scores)] per batch
+    batches = np.array_split(np.arange(len(items)), np.arange(10, len(items), 10))
+    for batch in batches:
+        batch_scores = [item_scores(item_idx) for item_idx in batch]
+        for type_name in file_parts:
+            scores = entries.concat(*(item_score[type_name] for item_score in batch_scores))
+            dims = [dim for dim in scores.labels if dim != item]
+            table = entries.region_table(scores, data, yr_cal, all_dims=dims, zero_rows=False)   # per batch: the CSV holds every batch
+            tables[type_name].append(table)
+            valid = entries.australia_layers(table, [item] + dims)
+            if not valid.empty:
+                layer_parts[type_name].append((valid, scores))
+    def batch_layers(parts: list):
+        """The layers of every batch, in order; a batch's scores are dropped once its layers are taken."""
+        while parts:
+            valid, scores = parts.pop(0)
+            yield from entries.layers(scores, valid, data.NCELLS)
+
+    for type_name, file_part in file_parts.items():
+        save_path = path / f'xr_biodiversity_GBF4_ECNES_{file_part}_{yr_cal}.nc'
+        if layer_parts[type_name]:
+            save_layers(
+                layer_parts[type_name][0][0].append([valid for valid, _ in layer_parts[type_name][1:]]),
+                batch_layers(layer_parts[type_name]),
+                data.NCELLS,
+                save_path,
+            )
+        else:                                                               # no item scores here: one zero layer keeps the file the report reads
+            dims = ['Type'] if type_name == 'Sum' else list(contribution[type_name].labels)
+            save_layers(
+                pd.MultiIndex.from_tuples([(items[0],) + ('ALL',) * len(dims)], names=[item] + dims),
+                [np.zeros(data.NCELLS, np.float32)],
+                data.NCELLS,
+                save_path,
+            )
+
+    # ── The base scores per (region level, region, item); AUSTRALIA from the NRM rows (no NRM + state double count) ──
+    per_level = (
+        targets
+        .groupby(['region_level', 'region', item], sort=True)[['NATURAL_OUT_LUTO_HA', 'ALL_HA']]
+        .sum()
+        .reset_index()
+        .rename(columns={'NATURAL_OUT_LUTO_HA': 'BASE_OUTSIDE_SCORE', 'ALL_HA': 'BASE_TOTAL_SCORE'})
+        .query("region_level in ['NRM', 'STATE']")
+        .replace({'region_level': {'NRM': 'region_NRM', 'STATE': 'region_state'}})
+    )
+    australia_base = per_level.query("region_level == 'region_NRM'").groupby(item, as_index=False)[['BASE_OUTSIDE_SCORE', 'BASE_TOTAL_SCORE']].sum()
+    baseline = pd.concat([
+        per_level,
+        australia_base.assign(region='AUSTRALIA', region_level='region_NRM'),
+        australia_base.assign(region='AUSTRALIA', region_level='region_state'),
+    ], ignore_index=True)
+    all_ha = (                                                                          # every item's pre-1750 area in the region
+        baseline.groupby(['region', 'region_level'], as_index=False)['BASE_TOTAL_SCORE']
+        .sum()
+        .rename(columns={'BASE_TOTAL_SCORE': 'ALL_HA'})
+    )
+
+    # ── The targets inside LUTO, at every level ('AUSTRALIA' rows of an AUSTRALIA-mode target dropped: re-added below) ──
+    nrm_to_state = pd.DataFrame({'region': data.REGION_NRM_NAME, 'region_state': data.REGION_STATE_NAME}).drop_duplicates()
+    target_state = (
+        target_nrm.merge(nrm_to_state, on='region')
+        .groupby(['region_state', item], as_index=False)['TARGET_INSIDE_SCORE'].sum()
+        .rename(columns={'region_state': 'region'})
+    )
+    target_australia = target_nrm.groupby(item, as_index=False)['TARGET_INSIDE_SCORE'].sum()
+    all_targets = pd.concat([
+        target_nrm.query("region != 'AUSTRALIA'").assign(region_level='region_NRM'),
+        target_state.query("region != 'AUSTRALIA'").assign(region_level='region_state'),
+        target_australia.assign(region='AUSTRALIA', region_level='region_NRM'),
+        target_australia.assign(region='AUSTRALIA', region_level='region_state'),
+    ], ignore_index=True)
+
+    def with_base(rows: pd.DataFrame, with_targets: bool) -> pd.DataFrame:
+        """The rows with their base scores (rows without one dropped), ALL_HA, the share of the base total (%) and,
+        with_targets, the target inside LUTO and the target as a share of the base total (%)."""
+        rows = (
+            rows
+            .merge(baseline, on=['region', item, 'region_level'], how='inner')
+            .merge(all_ha, on=['region', 'region_level'], how='left')
+        )
+        rows['Relative_Contribution_Percentage'] = rows['Area Weighted Score (ha)'] / rows['BASE_TOTAL_SCORE'] * 100
+        if with_targets:
+            rows = rows.merge(all_targets, on=['region', item, 'region_level'], how='left')
+            rows['TARGET_INSIDE_SCORE'] = rows['TARGET_INSIDE_SCORE'].fillna(0)
+            rows['Target_by_Percent'] = np.where(
+                rows['TARGET_INSIDE_SCORE'] > 0,
+                (rows['TARGET_INSIDE_SCORE'] + rows['BASE_OUTSIDE_SCORE']) / rows['BASE_TOTAL_SCORE'] * 100,
+                np.nan,
+            )
+        return rows
+
+    outside = baseline[['region', item, 'region_level']].assign(**{'Area Weighted Score (ha)': baseline['BASE_OUTSIDE_SCORE']}, Year=yr_cal, Type='Outside LUTO study area')
+
+    # ── The CSVs ──
+    (
+        pd.concat(
+            [
+                with_base(pd.concat(tables[type_name], ignore_index=True).rename(columns={'Value': 'Area Weighted Score (ha)'}).assign(Type=type_name), with_targets=True)
+                for type_name in sum_types
+            ] + [
+                with_base(outside.assign(lu='Outside LUTO study area'), with_targets=True)                     # the outside rows under every (am, lm)
+                .merge(pd.MultiIndex.from_product([['ALL'] + sorted(data.AG_MAN_LU_DESC), ['ALL', 'dry', 'irr']], names=['am', 'lm']).to_frame(index=False), how='cross')
+            ],
+            axis=0,
+        )
+        .rename(columns={
+            'lu': 'Landuse',
+            'lm': 'Water_supply',
+            'am': 'Agricultural Management',
+            'Relative_Contribution_Percentage': 'Contribution Relative to Pre-1750 Level (%)',
+            **renames,
+        })
+        .reset_index(drop=True)
+        .replace({'dry': 'Dryland', 'irr': 'Irrigated'})
+        .query('abs(`Area Weighted Score (ha)`) > 0')
+        .to_csv(path / f'biodiversity_GBF4_ECNES_scores_{yr_cal}.csv', index=False)
+    )
+    (
+        pd.concat([
+            with_base(pd.concat(tables['Sum'], ignore_index=True).rename(columns={'Value': 'Area Weighted Score (ha)'}), with_targets=False),
+            with_base(outside, with_targets=False),
+        ], axis=0, ignore_index=True)
+        .rename(columns=sum_renames)
+        .query('abs(`Area Weighted Score (ha)`) > 0')
+        .to_csv(path / f'biodiversity_GBF4_ECNES_sum_scores_{yr_cal}.csv', index=False)
     )
     return f"Biodiversity GBF4 ECNES scores written for year {yr_cal}"
+
 
 
 def write_GBF8_scores(data: Data, yr_cal: int, path: Path, level: str) -> None:
