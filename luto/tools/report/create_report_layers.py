@@ -279,6 +279,40 @@ def read_real_area(year: int, base_dir: str) -> np.ndarray:
         return ds['data'].values.squeeze().astype(np.float32)
 
 
+LAYERS_PER_TASK = 16                        # the layers one worker process reads and packs per task (get_map2json)
+MAP_WORKER_MB = 512                         # one worker process's memory, measured at RES1 (2026-12-08: ~0.5 GB)
+MAP_WORKERS_MAX = 32                        # worker processes at most: 32 -> 64 took 14.0 -> 12.4 s and 16.5 -> 32.7 GB
+
+
+def pack_file_layers(path: str, year: int, layers: list, per_ha: bool, min_layer_total: float | None) -> dict:
+    """In a worker process: read and pack the given layers of one map file, {hierarchy_tp: leaf} (map2cells).
+    layers: (sel, isInt, magnitude, legend_key, hierarchy_tp) each. A value layer whose |Σ over cells| is at or below
+    min_layer_total is left out (get_map2json)."""
+    real_area_1d = read_real_area(year, Path(path).parent)
+    packed = {}
+    with xr.open_dataset(path) as ds:
+        xr_arr = cfxr.decode_compress_to_multi_index(ds, 'layer')['data']
+        # GBF NRM-mode layers carry an is_selected coord marking which cells belong to the selected NRM region
+        is_selected_coords = (
+            {'is_selected': ('cell', np.asarray(xr_arr['is_selected'].values, dtype=bool))}
+            if 'is_selected' in xr_arr.coords else None
+        )
+        for sel, isInt, magnitude, legend_key, hierarchy_tp in layers:
+            # A layer is one value per cell. A file whose layer index leaves another dimension over (the NonAg2Ag
+            # transition cost keeps its 29 to-land-uses beside `layer`) is summed over it: the layer is then the
+            # total its labels name. (Flattening such an array, as before 2026-11-12, scrambled the map.)
+            layer_arr = xr_arr.sel(**sel)
+            layer_arr = layer_arr.sum([dim for dim in layer_arr.dims if dim != 'cell'])
+            vals = np.asarray(layer_arr.values).reshape(-1)
+            if min_layer_total is not None and not isInt and abs(np.nansum(vals)) <= min_layer_total:
+                continue
+            _, leaf = map2cells(
+                xr.DataArray(vals, dims=('cell',), coords=is_selected_coords), isInt, hierarchy_tp, magnitude, legend_key, real_area_1d, per_ha,
+            )
+            packed[hierarchy_tp] = leaf
+    return packed
+
+
 def get_map2json(
     files_df: pd.DataFrame,
     legend_int_level: dict | str,
@@ -300,11 +334,10 @@ def get_map2json(
     plus a companion ``<prefix>__index.js`` with the dimension tree and per-combo
     display attrs (intOrFloat, min_max / legendKey) for the Vue UI.
     """
-    # Per-worker memory: float32 2D output grid (EPSG:3857 is ~7× the 1D cell count).
-    ncells = 5_000_000 // (settings.RESFACTOR ** 2)
-    mem_per_worker = ncells * 7 * 4 / 1e6
+    # Worker processes: MAP_WORKER_MB each (one batch of layers, the real area, the imports; measured at RES1), at most
+    # MAP_WORKERS_MAX (past it the time barely moves and the memory grows), within the report's memory budget
     cpu_cap = 61 if os.name == 'nt' else (os.cpu_count() or 1)
-    workers = min(cpu_cap, max(1, int(settings.WRITE_REPORT_MAX_MEM_MB // mem_per_worker)))
+    workers = min(MAP_WORKERS_MAX, cpu_cap, max(1, int(settings.WRITE_REPORT_MAX_MEM_MB // MAP_WORKER_MB)))
 
     def get_legend_params(sel):
         if legend_int_level is None:
@@ -329,64 +362,33 @@ def get_map2json(
 
     prefix = save_path.removesuffix('.js')
 
+    # Every (file, batch of layers) is one task for a worker PROCESS, which opens the file itself, reads its layers
+    # one at a time and packs them (pack_file_layers): the netCDF library reads one layer at a time per process, so
+    # threads waited on each other's reads (2026-12-08). The parent only reads the layer labels.
     flat_data: dict = {}
     tasks: list = []
     dim_names: list = []
-    real_areas: dict = {}                                       # year -> the real area of its cells
-
-    # Accumulate all (year × layer) tasks across every file before launching workers.
-    # This keeps all workers busy across years instead of going idle between year files.
     for _, row in files_df.iterrows():
-        # opened lazily without dask: a layer read is one chunk (dask's graph made it 5x slower, 2026-12-08)
-        xr_arr = cfxr.decode_compress_to_multi_index(xr.open_dataset(row['path']), 'layer')['data']
-        valid_layers = xr_arr['layer'].to_index().to_frame().to_dict(orient='records')
-
+        with xr.open_dataset(row['path']) as ds:
+            valid_layers = cfxr.decode_compress_to_multi_index(ds, 'layer')['layer'].to_index().to_frame().to_dict(orient='records')
         if len(valid_layers) == 0:
             print(f'│   ├── No valid layers found in {row["base_name"]}_{row["Year"]}, skipping.')
             continue
-
         dim_names = list(rename_reorder_hierarchy(valid_layers[0]).keys())
-        if int(row['Year']) not in real_areas:
-            real_areas[int(row['Year'])] = read_real_area(int(row['Year']), Path(row['path']).parent)
-        real_area_1d = real_areas[int(row['Year'])]
-
-        # GBF NRM-mode layers carry an is_selected coord marking which cells belong to the
-        # selected NRM region; prebuilt once per file rather than reconstructed per layer.
-        is_selected_arr = (
-            np.asarray(xr_arr['is_selected'].values, dtype=bool)
-            if 'is_selected' in xr_arr.coords else None
-        )
-        is_selected_coords = (
-            {'is_selected': ('cell', is_selected_arr)} if is_selected_arr is not None else None
-        )
-
-        for sel in valid_layers:
-            isInt, layer_magnitude, legend_key = get_legend_params(sel)
-            renamed = rename_reorder_hierarchy(sel)
-            hierarchy_tp = tuple(list(renamed.values()) + [int(row['Year'])])
-            # A layer is one value per cell. A file whose layer index leaves another dimension over (the NonAg2Ag
-            # transition cost keeps its 29 to-land-uses beside `layer`) is summed over it: the layer is then the
-            # total its labels name. (Flattening such an array, as before 2026-11-12, scrambled the map.)
-            layer_arr = xr_arr.sel(**sel)
-            layer_arr = layer_arr.sum([dim for dim in layer_arr.dims if dim != 'cell'])
-            vals = np.asarray(layer_arr.values).reshape(-1).copy()
-            if min_layer_total is not None and not isInt and abs(np.nansum(vals)) <= min_layer_total:
-                continue
-            arr_sel = xr.DataArray(vals, dims=('cell',), coords=is_selected_coords)
-            tasks.append(delayed(map2cells)(
-                arr_sel, isInt, hierarchy_tp, layer_magnitude, legend_key, real_area_1d, per_ha,
+        layers = [
+            (sel, *get_legend_params(sel), tuple(list(rename_reorder_hierarchy(sel).values()) + [int(row['Year'])]))
+            for sel in valid_layers
+        ]
+        for first in range(0, len(layers), LAYERS_PER_TASK):
+            tasks.append(delayed(pack_file_layers)(
+                row['path'], int(row['Year']), layers[first:first + LAYERS_PER_TASK], per_ha, min_layer_total,
             ))
-
-        xr_arr.close()
 
     if not tasks:
         return
 
-    # threads: map2cells is NumPy + Rasterio (both release the GIL), so threads get true
-    # parallelism with zero pickling cost. Standard layers have few tasks (2–30 per file),
-    # so heap-allocator contention between threads is negligible.
-    for hierarchy_tp, leaf in Parallel(n_jobs=workers, prefer='threads')(tasks):
-        flat_data[hierarchy_tp] = leaf
+    for packed in Parallel(n_jobs=workers, backend='loky')(tasks):
+        flat_data.update(packed)
 
     write_split_by_combo_geotiff(flat_data, dim_names, prefix, collapse_years)
         
