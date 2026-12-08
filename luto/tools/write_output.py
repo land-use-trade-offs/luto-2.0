@@ -69,50 +69,38 @@ import luto.economics.non_agricultural.biodiversity as non_ag_biodiversity
 
 
 
-# ── Per-function peak memory  ────────────
-# Used by write_data's get_n_jobs(): budget = max(4096, WRITE_REPORT_MAX_MEM_MB - live data RSS),
-# then n_jobs = min(max_workers, budget // (peak_mb + ~500 MB per-worker overhead)).
-# (peak_mb = MB above data-object baseline, measured at RESFACTOR=5)
-peak_mb_RES5 = {
-    # Profiled 2026-05-30 using Data_RES5.lz4, yr_cal=2050
-    'write_dvar_and_mosaic_map':                    1_452,  #    44s
-    'write_transition_nonag2ag':                    6_783,  #    52s
-    'write_transition_ag2ag':                       6_506,  #   353s
-    'write_biodiversity_quality_scores':            6_300,  #   192s
-    'write_economics':                              4_627,  #   352s
-    'write_ghg':                                    4_693,  #    77s
-    'write_transition_ag2nonag':                    2_895,  #   210s
-    'write_quantity':                               2_956,  #   127s
-    'write_water':                                  2_575,  #    38s
-    'write_dvar_area':                              1_672,  #    32s
-    'write_biodiversity_GBF2_scores':               1_929,  #    28s
-    'write_renewable_production':                     876,  #    22s
-    'write_crosstab':                                  13,  #     1s
-    'write_biodiversity_GBF4_ECNES_scores':        10_852,  #  2402s
-    'write_biodiversity_GBF3_NVIS_scores':         15_147,  #   431s
-    'write_biodiversity_GBF4_SNES_scores':          3_585,  #  4727s
-    'write_biodiversity_GBF8_scores_groups':            1,  #     1s
-    'write_biodiversity_GBF8_scores_species':           1,  #     1s
+# ── Per-function peak memory ────────────────────────────────────────────────────
+# MB above the parent's Data while the writer runs, measured at RESFACTOR 1 (Brett_REM_RES1, 2026-12-08: each writer
+# alone, the highest of 2010 / 2020 / 2035 / 2050; the time is its slowest year). write_data's get_n_jobs sizes each
+# tier's workers by it: n_jobs = min(32, budget // (peak_mb + 500 MB per worker)).
+peak_mb_RES1 = {
+    'write_economics':                              51_100,  #  509 s
+    'write_quantity':                               18_800,  #   81 s
+    'write_ghg':                                    11_400,  #   97 s
+    'write_dvar_and_mosaic_map':                     6_000,  #   45 s
+    'write_biodiversity_quality_scores':             5_200,  #  171 s
+    'write_water':                                   4_900,  #   46 s
+    'write_transition_ag2ag':                        4_800,  #  118 s
+    'write_dvar_area':                               3_400,  #   52 s
+    'write_renewable_production':                    1_400,  #   19 s
+    'write_transition_ag2nonag':                       800,  #   37 s
+    'write_biodiversity_GBF2_scores':                  700,  #   21 s
+    'write_transition_nonag2ag':                       100,  #    2 s  (measured ~0: a floor)
+    'write_crosstab':                                  100,  #    3 s
+    # The item writers grow with the items written: every item (WRITE_* = 'all'), Deakin, 2026-12-08
+    'write_biodiversity_GBF3_NVIS_scores':           7_000,  # 1129 s
+    'write_biodiversity_GBF4_SNES_scores':           5_700,  #  110 s
+    'write_biodiversity_GBF4_ECNES_scores':          5_300,  #  104 s
+    'write_biodiversity_GBF8_scores_groups':         1_500,  #   79 s
+    'write_biodiversity_GBF8_scores_species':        1_500,  # estimate: never measured with every species; one
+                                                             # species at a time, as the groups
 }
 
-# Scale RES5 measurements to the actual run resolution.
-# Cell count grows as (5 / RESFACTOR)^2, so memory scales proportionally.
+# A coarser run has 1 / RESFACTOR^2 the cells, and its peaks scale with them.
 WRITE_FUNC_PEAK_MB = {
-    k: max(1, round(v * (5 / settings.RESFACTOR) ** 2))
-    for k, v in peak_mb_RES5.items()
+    k: max(1, round(v / settings.RESFACTOR ** 2))
+    for k, v in peak_mb_RES1.items()
 }
-
-
-# ── Magnitude parameters ─────────────────────────────────────────────────────────
-'''
-Dictionary that holds lists of non-zero cell values for each output type/layer, to calculate quantiles 
-for setting colorbar limits in the report.
-'''
-
-MAX_CELL_MAGNITUDE = {
-}
-
-
 
 
 # ── Shared helpers ────────────────────────────────────────────────────────────
@@ -317,7 +305,7 @@ def write_data(data: Data):
         See docs/FINDINGS.md, 20260722.
         """
         # Budget = TOTAL RAM (WRITE_REPORT_MAX_MEM_MB) minus the parent's resident `data` (measured
-        # live, so it tracks year/RESFACTOR growth and the magnitude lists), divided per concurrent
+        # live, so it tracks year/RESFACTOR growth), divided per concurrent
         # worker by its task working set + a fixed per-worker overhead (interpreter + libs + the
         # unmapped bits of `data` pickled per worker, ~0.4 GB USS; does NOT scale with RESFACTOR).
         mem_mb_worker = 500
@@ -325,30 +313,14 @@ def write_data(data: Data):
         mem_mb_budget = max(4096, settings.WRITE_REPORT_MAX_MEM_MB - mem_mb_data_obj)
         return min(max_workers, max(1, int(mem_mb_budget // (max(peak_mb, 1) + mem_mb_worker))))
 
-    def process_write_task(result):
-        # A task returns either a plain message, or (message, magnitudes) to fold into MAX_CELL_MAGNITUDE.
-        if not isinstance(result, tuple):
-            print(result, flush=True)
-            return
-        msg, mag = result
-        for top_key, sub in mag.items():
-            target = MAX_CELL_MAGNITUDE[top_key]
-            if isinstance(target, list):
-                target.extend(sub)
-            else:
-                for sub_key, vals in sub.items():
-                    target[sub_key].extend(vals)
-        print(msg, flush=True)
-
     # 1) DVars first — every other output reads the xr_dvar_*.nc files these write.
     dvar_tasks = [delayed(write_dvar_and_mosaic_map)(data, yr, p) for yr, p in zip(years, paths)]
     n_jobs = min(get_n_jobs(WRITE_FUNC_PEAK_MB['write_dvar_and_mosaic_map']), len(dvar_tasks))
-    for result in Parallel(n_jobs=n_jobs, return_as='generator_unordered')(dvar_tasks):
-        process_write_task(result)
+    for message in Parallel(n_jobs=n_jobs, return_as='generator_unordered')(dvar_tasks):
+        print(message, flush=True)
 
     # 2) All remaining tasks, grouped by per-task peak memory and run heaviest-tier-first (fewest
-    #    workers). n_jobs is re-derived per tier so late tiers see the parent's current RSS (the
-    #    accumulating magnitude lists), not a stale build-time value.
+    #    workers). n_jobs is re-derived per tier so late tiers see the parent's current RSS.
     tasks_by_peak = defaultdict(list)
     for yr, p in zip(years, paths):
         for task, peak_mb in write_output_single_year(data, yr, p):
@@ -356,18 +328,9 @@ def write_data(data: Data):
     for peak_mb in sorted(tasks_by_peak, reverse=True):
         tasks = tasks_by_peak[peak_mb]
         n_jobs = min(get_n_jobs(peak_mb), len(tasks))
-        for result in Parallel(n_jobs=n_jobs, return_as='generator_unordered')(tasks):
-            process_write_task(result)
+        for message in Parallel(n_jobs=n_jobs, return_as='generator_unordered')(tasks):
+            print(message, flush=True)
 
-    clean = lambda lst: [0.0 if np.isnan(v) else float(v) for v in lst]
-    with open(Path(data.path) / 'max_cell_magnitudes.json', 'w') as f:
-        json.dump(
-            {k: (clean(v) if isinstance(v, list) else {sk: clean(sv) for sk, sv in v.items()})
-             for k, v in MAX_CELL_MAGNITUDE.items()},
-            f, indent=2
-        )
-  
-  
 
 def write_settings(path):
     pattern = re.compile(r"^(\s*[A-Z].*?)\s*=")
@@ -401,8 +364,8 @@ def create_report(data: Data):
 def write_output_single_year(data: Data, yr_cal, path_yr):
     """Return list of (delayed_task, peak_delta_mb) for a single year.
 
-    peak_delta_mb values come from WRITE_FUNC_PEAK_MB (derived from peak_mb_RES5
-    profiled at RESFACTOR=5, then scaled by (5/RESFACTOR)^2 for the actual run resolution).
+    peak_delta_mb values come from WRITE_FUNC_PEAK_MB (peak_mb_RES1, measured at RESFACTOR 1,
+    scaled by 1 / RESFACTOR^2 for the run's resolution).
     write_data uses them to compute n_jobs = floor(WRITE_MEM_BUDGET_MB / peak_delta_mb),
     so tasks that fit multiple times within the budget run in parallel automatically.
     See docs/FINDINGS.md, 20260521.

@@ -639,10 +639,6 @@ def save_report_layer(raw_data_dir: str):
 
     SAVE_DIR = f'{raw_data_dir}/DATA_REPORT/data'
 
-    # Load the cell magnitudes for all layers, which will be used to set colorbar limits in the report
-    with open(f'{raw_data_dir}/max_cell_magnitudes.json', 'r') as f:
-        cell_magnitudes = json.load(f)
-
     # Create the directory if it does not exist
     if not Path(f'{SAVE_DIR}/map_layers').exists():
         Path(f'{SAVE_DIR}/map_layers').mkdir(parents=True, exist_ok=True)
