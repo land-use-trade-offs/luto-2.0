@@ -84,7 +84,7 @@ def write_geotiff_index(flat_data: dict, dim_names: list, prefix: str) -> None:
     combo_map: dict = {}
     for tp, data in flat_data.items():
         combo = tp[:-1]
-        combo_map[combo] = {k: v for k, v in data.items() if k != 'cells_b64'}
+        combo_map[combo] = {k: v for k, v in data.items() if k not in ('cells_b64', 'sparse_b64')}
 
     tree = build_tree(list(combo_map.keys()))
     combo_attrs = {
@@ -121,7 +121,9 @@ def write_split_by_combo_geotiff(flat_data: dict, dim_names: list, prefix: str, 
 
     for combo, year_data in combos.items():
         # `collapse_years`: a layer whose cells are the same in every year is stored once, under 'ALL'
-        if collapse_years and len(year_data) > 1 and len({leaf['cells_b64'] for leaf in year_data.values()}) == 1:
+        # a leaf holds its cells in one of two forms (map2cells): cells_b64 or sparse_b64
+        packed = [leaf['cells_b64'] if 'cells_b64' in leaf else leaf['sparse_b64'] for leaf in year_data.values()]
+        if collapse_years and len(year_data) > 1 and len(set(packed)) == 1:
             year_data = {'ALL': next(iter(year_data.values()))}
         var_suffix = '__'.join(safe_key(v) for v in combo)
         js_filename = f'{base_name}__{var_suffix}.js'
@@ -135,6 +137,7 @@ def write_split_by_combo_geotiff(flat_data: dict, dim_names: list, prefix: str, 
 
 
 
+SPARSE_SHARE = 0.01                         # a float layer with fewer cells than this share holding a value is packed sparse (map2cells)
 #: A cell of a float layer is stored as one signed byte: 0 = no value, ±1 … ±CELL_LEVELS = the value as a share of
 #: the layer's own range (the positive side of `raw_min_max[1]`, the negative side of `raw_min_max[0]`), a value
 #: beyond the range clipped to it; CELL_NODATA = not a number (drawn transparent).
@@ -162,7 +165,12 @@ def map2cells(
                                     restores value = byte / CELL_LEVELS x raw_min_max[side], to within one level
                                     (0.8 % of the range). Float layers are divided by the cell's real area (ha)
                                     first unless `per_ha` is False.
-    Returns (hierarchy_tp, the deflated bytes, the layer's display attrs).
+    A float layer is stored in one of two forms (2026-12-08; most GBF species layers are near-empty), sparse when
+    fewer than SPARSE_SHARE of its cells hold a value (counted, so the cells are compressed once):
+      cells_b64    every cell, as above
+      sparse_b64   only the cells whose byte is not 0: their count n (uint32), the gap from the previous one (uint32 x n,
+                   the first from cell 0), then their bytes (int8 x n); a cell not listed is 0 (no value)
+    Returns (hierarchy_tp, leaf): leaf = {'cells_b64' or 'sparse_b64': the deflated bytes in base64, **display attrs}.
     """
     src_vals = np.asarray(arr_sel.values, dtype=np.float32)
 
@@ -200,7 +208,16 @@ def map2cells(
                  'min_max':     list(min_max),
                  'raw_min_max': [float(f'{low:.6g}'), float(f'{high:.6g}')]}
 
-    return hierarchy_tp, zlib.compress(cells.tobytes(), 6), attrs
+    listed = np.flatnonzero(cells) if not isInt else None
+    if isInt or listed.size >= cells.size * SPARSE_SHARE:
+        return hierarchy_tp, {'cells_b64': base64.b64encode(zlib.compress(cells.tobytes(), 6)).decode(), **attrs}
+    sparse = zlib.compress(
+        np.array([listed.size], dtype='<u4').tobytes()
+        + np.diff(listed, prepend=0).astype('<u4').tobytes()
+        + cells[listed].tobytes(),
+        6,
+    )
+    return hierarchy_tp, {'sparse_b64': base64.b64encode(sparse).decode(), **attrs}
 
 
 
@@ -368,10 +385,8 @@ def get_map2json(
     # threads: map2cells is NumPy + Rasterio (both release the GIL), so threads get true
     # parallelism with zero pickling cost. Standard layers have few tasks (2–30 per file),
     # so heap-allocator contention between threads is negligible.
-    for hierarchy_tp, cell_bytes, attrs in Parallel(
-        n_jobs=workers, prefer='threads'
-    )(tasks):
-        flat_data[hierarchy_tp] = {'cells_b64': base64.b64encode(cell_bytes).decode(), **attrs}
+    for hierarchy_tp, leaf in Parallel(n_jobs=workers, prefer='threads')(tasks):
+        flat_data[hierarchy_tp] = leaf
 
     write_split_by_combo_geotiff(flat_data, dim_names, prefix, collapse_years)
         
@@ -429,9 +444,9 @@ def get_lumap_group_layers(dvar_ag: pd.DataFrame, dvar_nonag: pd.DataFrame, save
         zeros = np.zeros_like(next(iter(year_shares.values())))
         for name in enabled:
             values = year_shares.get(name, zeros)
-            hierarchy_tp, cell_bytes, attrs = map2cells(
+            hierarchy_tp, leaf = map2cells(
                 xr.DataArray(values, dims=('cell',)), False, (name, year), (0, 1), None, None, per_ha=False)
-            flat_data[hierarchy_tp] = {'cells_b64': base64.b64encode(cell_bytes).decode(), **attrs, 'empty': not bool(np.any(values > 0))}
+            flat_data[hierarchy_tp] = {**leaf, 'empty': not bool(np.any(values > 0))}
 
     if flat_data:
         write_split_by_combo_geotiff(flat_data, ['lu'], save_path.removesuffix('.js'))
@@ -663,18 +678,15 @@ def get_map2json_paged(
         # concurrent malloc/free calls, causing heavy lock contention that outweighs pickling
         # savings. Loky workers have isolated heaps so allocations never contend.
         # max_nbytes memmaps index_merc (≥200 MB) to avoid pickling it per task.
-        for hierarchy_tp, cell_bytes, attrs in Parallel(
+        for hierarchy_tp, leaf in Parallel(
             n_jobs=workers, max_nbytes=1_000_000
         )(tasks):
             combo_tp = hierarchy_tp[:-2]
             sp_val   = hierarchy_tp[-2]
             year_val = hierarchy_tp[-1]
             key = (combo_tp, sp_val)
-            chunk_data.setdefault(key, {})[year_val] = {
-                'cells_b64': base64.b64encode(cell_bytes).decode(),
-                **attrs,
-            }
-            all_combo_attrs[combo_tp] = attrs   # last-write wins — all years share attrs
+            chunk_data.setdefault(key, {})[year_val] = leaf
+            all_combo_attrs[combo_tp] = {k: v for k, v in leaf.items() if k not in ('cells_b64', 'sparse_b64')}   # last-write wins — all years share attrs
 
         combo_sp_data: dict = {}   # {combo_tp: {sp: {year: data}}}
         for (combo_tp, sp_val), year_data in chunk_data.items():
