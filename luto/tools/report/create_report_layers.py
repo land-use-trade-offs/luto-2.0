@@ -226,12 +226,11 @@ def write_cell_index(index_merc: np.ndarray, geo_meta_merc: dict, save_dir: str,
 
 
 def build_year_meta(year: int, base_dir: str) -> tuple:
-    """Build EPSG:3857 raster metadata for one simulation year.
+    """The EPSG:3857 raster of cell numbers of one year (write_cell_index): reprojected once per report, not per layer.
 
-    Returns (index_merc, geo_meta_merc, real_area_1d):
+    Returns (index_merc, geo_meta_merc):
       index_merc    — (H, W) int32; cell index ≥0, -1 = nodata
       geo_meta_merc — rasterio write kwargs for the reprojected grid
-      real_area_1d  — 1D float32[cell] ha per cell, or None if file missing
     """
     ds_template = Path(base_dir) / f'xr_map_template_{year}.nc'
     with xr.load_dataset(ds_template) as ds:
@@ -245,7 +244,6 @@ def build_year_meta(year: int, base_dir: str) -> tuple:
             .rio.write_crs(crs)
             .rio.reproject('EPSG:3857', nodata=-1.0)
         )
-
     index_merc = np.round(rxr_merc.values).astype(np.int32)
     geo_meta_merc = {
         'driver': 'GTiff', 'count': 1,
@@ -255,15 +253,13 @@ def build_year_meta(year: int, base_dir: str) -> tuple:
         'height':    int(rxr_merc.shape[-2]),
         'nodata':    -9999.0, 'compress': 'deflate', 'predictor': 2,
     }
+    return index_merc, geo_meta_merc
 
-    real_area_path = Path(base_dir) / f'xr_area_real_area_ha_{year}.nc'
-    real_area_1d = None
-    if Path(real_area_path).exists():
-        with xr.open_dataset(real_area_path) as ra_ds:
-            real_area_1d = ra_ds['data'].values.squeeze().astype(np.float32)
 
-    return index_merc, geo_meta_merc, real_area_1d
-
+def read_real_area(year: int, base_dir: str) -> np.ndarray:
+    """The area (ha) of every cell in `year` (out_<year>/xr_area_real_area_ha_<year>.nc): a per-ha map divides by it."""
+    with xr.open_dataset(Path(base_dir) / f'xr_area_real_area_ha_{year}.nc') as ds:
+        return ds['data'].values.squeeze().astype(np.float32)
 
 
 def get_map2json(
@@ -319,6 +315,7 @@ def get_map2json(
     flat_data: dict = {}
     tasks: list = []
     dim_names: list = []
+    real_areas: dict = {}                                       # year -> the real area of its cells
 
     # Accumulate all (year × layer) tasks across every file before launching workers.
     # This keeps all workers busy across years instead of going idle between year files.
@@ -331,7 +328,9 @@ def get_map2json(
             continue
 
         dim_names = list(rename_reorder_hierarchy(valid_layers[0]).keys())
-        index_merc, geo_meta_merc, real_area_1d = build_year_meta(int(row['Year']), Path(row['path']).parent)
+        if int(row['Year']) not in real_areas:
+            real_areas[int(row['Year'])] = read_real_area(int(row['Year']), Path(row['path']).parent)
+        real_area_1d = real_areas[int(row['Year'])]
 
         # GBF NRM-mode layers carry an is_selected coord marking which cells belong to the
         # selected NRM region; prebuilt once per file rather than reconstructed per layer.
@@ -577,7 +576,7 @@ def get_map2json_paged(
     # Pre-build EPSG:3857 metadata once per year.
     year_meta: dict = {}
     for year, chunks_dir in chunks_dirs.items():
-        year_meta[year] = build_year_meta(year, Path(chunks_dir).parent)
+        year_meta[year] = (*build_year_meta(year, Path(chunks_dir).parent), read_real_area(year, Path(chunks_dir).parent))
 
     # Read manifest from the first year's chunks dir.
     first_dir  = next(iter(chunks_dirs.values()))
@@ -744,7 +743,7 @@ def save_input_layers(raw_dir: str, save_dir: str):
     files['Year'] = files['Year'].astype(int)
 
     first_template = files.query('base_name == "xr_map_template"').sort_values('Year').iloc[0]
-    index_merc, geo_meta_merc, _ = build_year_meta(int(first_template['Year']), Path(first_template['path']).parent)
+    index_merc, geo_meta_merc = build_year_meta(int(first_template['Year']), Path(first_template['path']).parent)
     write_cell_index(index_merc, geo_meta_merc, f'{save_dir}/map_layers', name='map_input_cell_index')
 
     # One theme at a time: with every option a theme holds thousands of layers
@@ -828,7 +827,7 @@ def save_report_layer(raw_data_dir: str):
     ####################################################
     # Every layer is a 1D vector of cells (map2cells); the browser paints it through this one raster.
     first_template = files.query('base_name == "xr_map_template"').sort_values('Year').iloc[0]
-    index_merc, geo_meta_merc, _ = build_year_meta(int(first_template['Year']), Path(first_template['path']).parent)
+    index_merc, geo_meta_merc = build_year_meta(int(first_template['Year']), Path(first_template['path']).parent)
     write_cell_index(index_merc, geo_meta_merc, f'{SAVE_DIR}/map_layers')
     print('│   ├── Cell index raster saved.')
     
