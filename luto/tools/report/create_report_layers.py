@@ -320,7 +320,8 @@ def get_map2json(
     # Accumulate all (year × layer) tasks across every file before launching workers.
     # This keeps all workers busy across years instead of going idle between year files.
     for _, row in files_df.iterrows():
-        xr_arr = cfxr.decode_compress_to_multi_index(xr.open_dataset(row['path'], chunks={}), 'layer')['data']
+        # opened lazily without dask: a layer read is one chunk (dask's graph made it 5x slower, 2026-12-08)
+        xr_arr = cfxr.decode_compress_to_multi_index(xr.open_dataset(row['path']), 'layer')['data']
         valid_layers = xr_arr['layer'].to_index().to_frame().to_dict(orient='records')
 
         if len(valid_layers) == 0:
@@ -406,7 +407,7 @@ def get_lumap_group_layers(dvar_ag: pd.DataFrame, dvar_nonag: pd.DataFrame, save
     shares: dict = {}                                           # year -> legend name -> 1D share of the cell
     for files_df, sel_all in [(dvar_ag, {'lm': 'ALL'}), (dvar_nonag, {})]:
         for _, row in files_df.iterrows():
-            xr_arr = cfxr.decode_compress_to_multi_index(xr.open_dataset(row['path'], chunks={}), 'layer')['data']
+            xr_arr = cfxr.decode_compress_to_multi_index(xr.open_dataset(row['path']), 'layer')['data']
             year_shares = shares.setdefault(int(row['Year']), {})
             for sel in xr_arr['layer'].to_index().to_frame().to_dict(orient='records'):
                 if sel['lu'] == 'ALL' or any(sel[dim] != value for dim, value in sel_all.items()):
@@ -627,7 +628,7 @@ def get_map2json_paged(
                 index_merc, geo_meta_merc, real_area_1d = year_meta[year]
 
                 xr_arr = cfxr.decode_compress_to_multi_index(
-                    xr.open_dataset(nc_path, chunks={}), 'layer'
+                    xr.open_dataset(nc_path), 'layer'
                 )['data']
                 valid_layers = xr_arr['layer'].to_index().to_frame().to_dict(orient='records')
                 is_selected_arr = (
