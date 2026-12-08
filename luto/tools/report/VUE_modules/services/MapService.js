@@ -24,22 +24,28 @@ window.MapService = {
         'mask': { 'path': 'data/geo/biodiversity_GBF2_mask.js', 'name': 'BIO_GBF2_MASK' },
       },
       'GBF3_NVIS': {
-        'Sum': { 'indexPath': 'data/map_layers/map_bio_GBF3_NVIS_Sum__index.js', 'indexName': 'map_bio_GBF3_NVIS_Sum__index', 'layerPrefix': 'map_bio_GBF3_NVIS_Sum', 'paged': true },
-        'Ag': { 'indexPath': 'data/map_layers/map_bio_GBF3_NVIS_Ag__index.js', 'indexName': 'map_bio_GBF3_NVIS_Ag__index', 'layerPrefix': 'map_bio_GBF3_NVIS_Ag', 'paged': true },
-        'Ag Mgt': { 'indexPath': 'data/map_layers/map_bio_GBF3_NVIS_Am__index.js', 'indexName': 'map_bio_GBF3_NVIS_Am__index', 'layerPrefix': 'map_bio_GBF3_NVIS_Am', 'paged': true },
-        'Non-Ag': { 'indexPath': 'data/map_layers/map_bio_GBF3_NVIS_NonAg__index.js', 'indexName': 'map_bio_GBF3_NVIS_NonAg__index', 'layerPrefix': 'map_bio_GBF3_NVIS_NonAg', 'paged': true },
+        'Sum': { 'item': true },
+        'Ag': { 'item': true },
+        'Ag Mgt': { 'item': true },
+        'Non-Ag': { 'item': true },
+        // one map JS per item (create_report_layers.get_map2json_items): every category, combo and year of it
+        'items': { 'indexPath': 'data/map_layers/GBF3_NVIS/index.js', 'indexName': 'map_bio_GBF3_NVIS__index', 'folder': 'data/map_layers/GBF3_NVIS', 'varPrefix': 'map_bio_GBF3_NVIS' },
       },
       'GBF4_ECNES': {
-        'Sum': { 'indexPath': 'data/map_layers/map_bio_GBF4_ECNES_Sum__index.js', 'indexName': 'map_bio_GBF4_ECNES_Sum__index', 'layerPrefix': 'map_bio_GBF4_ECNES_Sum', 'paged': true },
-        'Ag': { 'indexPath': 'data/map_layers/map_bio_GBF4_ECNES_Ag__index.js', 'indexName': 'map_bio_GBF4_ECNES_Ag__index', 'layerPrefix': 'map_bio_GBF4_ECNES_Ag', 'paged': true },
-        'Ag Mgt': { 'indexPath': 'data/map_layers/map_bio_GBF4_ECNES_Am__index.js', 'indexName': 'map_bio_GBF4_ECNES_Am__index', 'layerPrefix': 'map_bio_GBF4_ECNES_Am', 'paged': true },
-        'Non-Ag': { 'indexPath': 'data/map_layers/map_bio_GBF4_ECNES_NonAg__index.js', 'indexName': 'map_bio_GBF4_ECNES_NonAg__index', 'layerPrefix': 'map_bio_GBF4_ECNES_NonAg', 'paged': true },
+        'Sum': { 'item': true },
+        'Ag': { 'item': true },
+        'Ag Mgt': { 'item': true },
+        'Non-Ag': { 'item': true },
+        // one map JS per item (create_report_layers.get_map2json_items): every category, combo and year of it
+        'items': { 'indexPath': 'data/map_layers/GBF4_ECNES/index.js', 'indexName': 'map_bio_GBF4_ECNES__index', 'folder': 'data/map_layers/GBF4_ECNES', 'varPrefix': 'map_bio_GBF4_ECNES' },
       },
       'GBF4_SNES': {
-        'Sum': { 'indexPath': 'data/map_layers/map_bio_GBF4_SNES_Sum__index.js', 'indexName': 'map_bio_GBF4_SNES_Sum__index', 'layerPrefix': 'map_bio_GBF4_SNES_Sum', 'paged': true },
-        'Ag': { 'indexPath': 'data/map_layers/map_bio_GBF4_SNES_Ag__index.js', 'indexName': 'map_bio_GBF4_SNES_Ag__index', 'layerPrefix': 'map_bio_GBF4_SNES_Ag', 'paged': true },
-        'Ag Mgt': { 'indexPath': 'data/map_layers/map_bio_GBF4_SNES_Am__index.js', 'indexName': 'map_bio_GBF4_SNES_Am__index', 'layerPrefix': 'map_bio_GBF4_SNES_Am', 'paged': true },
-        'Non-Ag': { 'indexPath': 'data/map_layers/map_bio_GBF4_SNES_NonAg__index.js', 'indexName': 'map_bio_GBF4_SNES_NonAg__index', 'layerPrefix': 'map_bio_GBF4_SNES_NonAg', 'paged': true },
+        'Sum': { 'item': true },
+        'Ag': { 'item': true },
+        'Ag Mgt': { 'item': true },
+        'Non-Ag': { 'item': true },
+        // one map JS per item (create_report_layers.get_map2json_items): every category, combo and year of it
+        'items': { 'indexPath': 'data/map_layers/GBF4_SNES/index.js', 'indexName': 'map_bio_GBF4_SNES__index', 'folder': 'data/map_layers/GBF4_SNES', 'varPrefix': 'map_bio_GBF4_SNES' },
       },
       'GBF8_GROUP': {
         'Ag': { 'indexPath': 'data/map_layers/map_bio_GBF8_groups_Ag__index.js', 'indexName': 'map_bio_GBF8_groups_Ag__index', 'layerPrefix': 'map_bio_GBF8_groups_Ag' },
@@ -47,9 +53,11 @@ window.MapService = {
         'Non-Ag': { 'indexPath': 'data/map_layers/map_bio_GBF8_groups_NonAg__index.js', 'indexName': 'map_bio_GBF8_groups_NonAg__index', 'layerPrefix': 'map_bio_GBF8_groups_NonAg' },
       },
       'GBF8_SPECIES': {
-        'Ag': { 'indexPath': 'data/map_layers/map_bio_GBF8_Ag__index.js', 'indexName': 'map_bio_GBF8_Ag__index', 'layerPrefix': 'map_bio_GBF8_Ag' },
-        'Ag Mgt': { 'indexPath': 'data/map_layers/map_bio_GBF8_Am__index.js', 'indexName': 'map_bio_GBF8_Am__index', 'layerPrefix': 'map_bio_GBF8_Am' },
-        'Non-Ag': { 'indexPath': 'data/map_layers/map_bio_GBF8_NonAg__index.js', 'indexName': 'map_bio_GBF8_NonAg__index', 'layerPrefix': 'map_bio_GBF8_NonAg' },
+        'Ag': { 'item': true },
+        'Ag Mgt': { 'item': true },
+        'Non-Ag': { 'item': true },
+        // one map JS per item (create_report_layers.get_map2json_items): every category, combo and year of it
+        'items': { 'indexPath': 'data/map_layers/GBF8_SPECIES/index.js', 'indexName': 'map_bio_GBF8_SPECIES__index', 'folder': 'data/map_layers/GBF8_SPECIES', 'varPrefix': 'map_bio_GBF8_SPECIES' },
       },
       'quality': {
         'Sum': { 'indexPath': 'data/map_layers/map_bio_overall_All__index.js', 'indexName': 'map_bio_overall_All__index', 'layerPrefix': 'map_bio_overall_All' },
