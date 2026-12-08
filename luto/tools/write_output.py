@@ -2477,7 +2477,17 @@ def write_biodiversity_quality_scores(data: Data, yr_cal: int, path: str | Path)
 
     # ── The layers: those of the AUSTRALIA rows ──
     for type_name, file_part in (('ag', 'ag'), ('non-ag', 'non_ag'), ('ag-man', 'ag_management'), ('all', 'all')):
-        save_australia_layers(data, scores[type_name], tables[type_name], path / f'xr_biodiversity_overall_priority_{file_part}_{yr_cal}.nc')
+        nc_path = path / f'xr_biodiversity_overall_priority_{file_part}_{yr_cal}.nc'
+        dims = list(scores[type_name].labels)                                  # backend first
+        valid = entries.australia_layers(tables[type_name], dims)
+        if valid.empty:                                                          # no land of the type (the base year's non-ag):
+            valid = pd.MultiIndex.from_tuples(                                   # a zero layer per backend, as the report reads
+                [(backend, *['ALL'] * (len(dims) - 1)) for backend in scores[type_name].labels['backend']],   # one colour range per backend
+                names=dims,
+            )
+            save_layers(valid, [np.zeros(data.NCELLS, np.float32)] * len(valid), data.NCELLS, nc_path)
+        else:
+            save_layers(valid, entries.layers(scores[type_name], valid, data.NCELLS), data.NCELLS, nc_path)
 
     return f"Biodiversity overall priority scores written for year {yr_cal}"
 
