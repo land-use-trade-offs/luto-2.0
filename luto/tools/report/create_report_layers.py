@@ -615,7 +615,7 @@ def value_range(files_df: pd.DataFrame, by: str | None = None) -> tuple | dict:
 
     by: None, one range over every layer (low, high); a level of the layer index (e.g. 'Commodity'), one range per
     label of it {label: (low, high)}. A layer without a range (a code layer, an empty layer: NaN) is left out; a
-    group with none has the range (0, 0), as get_mag gives an empty layer."""
+    group with none has the range (0, 0)."""
     frames = []
     for path in files_df['path']:
         with xr.open_dataset(path) as map_file:

@@ -408,7 +408,7 @@ def region_table(
         total = np.bincount(key, weights=entries.value, minlength=len(region_names) * int(np.prod(sizes)))
         total = total.reshape([len(region_names)] + sizes)
         labels = dict(entries.labels)                                         # 'ALL' prepended below makes new lists
-        for dim in all_dims:                                                 # 'ALL' first along the dim, as add_all does
+        for dim in all_dims:                                                 # 'ALL' first along the dim
             axis = 1 + dims.index(dim)
             total = np.concatenate([total.sum(axis=axis, keepdims=True), total], axis=axis)
             labels[dim] = ['ALL'] + labels[dim]
