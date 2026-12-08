@@ -38,7 +38,7 @@ from shapely.geometry import shape
 from joblib import Parallel, delayed
 from collections import defaultdict
 from collections.abc import Iterable
-from itertools import chain, combinations
+from itertools import chain
 
 from luto import settings
 from luto import tools
@@ -1788,162 +1788,73 @@ def write_transition_ag2nonag(data: Data, yr_cal: int, path: str | Path, yr_cal_
     return f"Agricultural to non-agricultural transition written for year {yr_cal}"
 
 
-def write_transition_nonag2ag(data: Data, yr_cal, path, yr_cal_sim_pre=None):
-    """Annualised by `gap`: transition cost matrix represents a one-off change incurred
-    over the period since the previous simulated year, so is divided by `gap` to
-    express as an annual rate.
-    See docs/FINDINGS.md, 20260702.
-    """
+def write_transition_nonag2ag(data: Data, yr_cal: int, path: str | Path, yr_cal_sim_pre: int | None = None) -> str:
+    """Non-ag -> ag transitions over the period since the previous simulated year (e.g. reversible Destocked land back
+    to ag), from the solved per-source flows (data.delta_dvars_nonag2ag[yr_cal]: {from non-ag lu: [to lm, the
+    source's cells, to lu]}; non-ag land is dryland), every one the exact per-source from -> to the solver priced:
+      - Area : share x REAL_AREA                                       ha returned to ag
+      - Cost : share x each cost type of the source's own non-ag -> ag $ paid (the solver's charge), per Cost-type
+    Annualised by `gap`. For each: the region table and the layers with an AUSTRALIA row (save_flow_table_and_layers);
+    at the base year (or with no non-ag source) header-only CSVs and one all-'ALL' zero layer.
+    See docs/FINDINGS.md, 20260702."""
+    path = Path(path)
+    gap = get_year_gap(data, yr_cal)
 
-    # Set up
-    simulated_year_list = sorted(list(data.lumaps.keys()))
-    yr_idx = yr_cal - data.YR_CAL_BASE
-    gap = get_year_gap(data, yr_cal)  # annualise: divide period value matrices by this
+    # ── The flows: every non-zero share moved out of each non-ag source of the previous simulated year ──
+    flows = []
+    cost_by_lu = {}
+    if yr_cal != data.YR_CAL_BASE:
+        if yr_cal_sim_pre is None:
+            simulated_years = sorted(data.lumaps)
+            yr_cal_sim_pre = simulated_years[simulated_years.index(yr_cal) - 1]
+        cost_by_lu = non_ag_transitions.get_transition_matrix_nonag2ag(data, yr_cal_sim_pre, yr_cal, separate=True)  # {non-ag lu: {from k: {Cost-type: (to lm, the source's cells, to lu)}}}
+        cells_of = non_ag_transitions.get_base_nonag_dvar_k_cell_map(data, yr_cal_sim_pre)
+        for from_k, delta in data.delta_dvars_nonag2ag[yr_cal].items():                # (to lm, the source's cells, to lu)
+            to_m, r, to_j = np.nonzero(delta)
+            flows.append((0, from_k, cells_of[from_k], to_m, r, to_j, delta[to_m, r, to_j]))   # from lm: 'dry'
 
-    # Get index of yr_cal in simulated_year_list (e.g., if yr_cal is 2050 then yr_idx_sim = 2 if snapshot)
-    yr_idx_sim = simulated_year_list.index(yr_cal)
-    yr_cal_sim_pre = simulated_year_list[yr_idx_sim - 1] if yr_cal_sim_pre is None else yr_cal_sim_pre
-
-    # Non-ag sources are dryland; the report schema is (From-water-supply, From-land-use=non-ag
-    # source, To-land-use=ag target). D_nonag2ag[k] is [to_m, local_r, to_j] over source k's cells.
-    dims_area = ['From-water-supply', 'From-land-use', 'To-land-use']
-    dvar_D_nonag2ag = data.delta_dvars_nonag2ag[yr_cal] if yr_idx > 0 else {}   # EMPTY at base year / no non-ag sources
-
-    # ==================== Transitions - Area ====================
-    # TRUE nonag→ag area: Σ_to_m D[k] × REAL_AREA, per (non-ag source k → ag target to_j), summed
-    # over target water supply. Reversible Destocked land returning to ag lands here (was a zeros
-    # placeholder — the old target-based reporting could not represent this direction).
-    area_flat = {}   # {From-land-use (non-ag source): dense (NCELLS, N_AG_LUS)}
-    if dvar_D_nonag2ag:
-        k_cell_map = non_ag_transitions.get_base_nonag_dvar_k_cell_map(data, yr_cal_sim_pre)
-        for k, D in dvar_D_nonag2ag.items():
-            cells = k_cell_map[k]
-            area_rj = (D * data.REAL_AREA.sel(cell=cells).values[None, :, None]).sum(axis=0)       # (ncells_k, N_AG_LUS)
-            full = np.zeros((data.NCELLS, data.N_AG_LUS), dtype=np.float32)
-            full[cells] = area_rj
-            area_flat[data.NON_AGRICULTURAL_LANDUSES[k]] = full
-    if not area_flat:
-        area_flat[data.NON_AGRICULTURAL_LANDUSES[0]] = np.zeros((data.NCELLS, data.N_AG_LUS), dtype=np.float32)
-
-    area_xr = xr.DataArray(
-        np.stack(list(area_flat.values())).astype(np.float32),
-        coords={'From-land-use': list(area_flat.keys()),
-                'cell': range(data.NCELLS),
-                'To-land-use': data.AGRICULTURAL_LANDUSES},
-    ).expand_dims({'From-water-supply': ['dry']}   # non-ag source is dryland
-    ).chunk({'cell': min(settings.WRITE_CHUNK_SIZE, data.NCELLS)}
-    ).assign_coords(region=('cell', data.REGION_NRM_NAME))
-
-    area_xr = area_xr / gap   # annualise: one-off area over the period → annual rate
-    area_xr = add_all(area_xr, dims_area)
-
-    area_df_region = area_xr.groupby('region'
-        ).sum(dim='cell'
-        ).to_dataframe('Transition Area (ha)'
-        ).reset_index(
-        ).groupby(['region'] + dims_area, dropna=False
-        )['Transition Area (ha)'].sum(
-        ).reset_index(
-        ).assign(Year=yr_cal)
-    area_df_AUS = (
-        area_df_region.groupby(dims_area)['Transition Area (ha)'].sum()
-        .reset_index()
-        .assign(region='AUSTRALIA', Year=yr_cal)
-        .query('`Transition Area (ha)` > 1', engine='python')   # Skip transitions under 1 ha at national level
+    # ── Area ──
+    save_flow_table_and_layers(
+        data,
+        yr_cal,
+        entries.flow_entries(
+            flows,
+            {
+                'From-water-supply': ['dry'],
+                'From-land-use': data.NON_AGRICULTURAL_LANDUSES,
+                'To-land-use': data.AGRICULTURAL_LANDUSES,
+            },
+            lambda from_m, from_k, cells, to_m, r, to_j: {None: data.REAL_AREA.values[cells[r]]},
+            gap,
+        ),
+        'Transition Area (ha)',
+        path / f'transition_nonag2ag_area_{yr_cal}.csv',
+        path / f'xr_transition_nonag2ag_area_{yr_cal}.nc',
     )
-    valid_area_layers = pd.MultiIndex.from_frame(
-        area_df_AUS[dims_area].drop_duplicates()
-    ).sort_values()
-    if len(valid_area_layers) == 0:
-        valid_area_layers = pd.MultiIndex.from_tuples([('ALL', 'ALL', 'ALL')], names=dims_area)
 
-    pd.concat([area_df_AUS, area_df_region]
-        ).replace({'dry': 'Dryland', 'irr': 'Irrigated'}
-        ).to_csv(Path(path) / f'transition_nonag2ag_area_{yr_cal}.csv', index=False)
-
-    area_xr_stack = area_xr.stack({'layer': dims_area}).drop_vars('region').sel(layer=valid_area_layers).compute()
-    save2nc(area_xr_stack, Path(path) / f'xr_transition_nonag2ag_area_{yr_cal}.nc')
-
-
-    # ==================== Transitions - Cost ====================
-    # TRUE per-source flow cost: Σ_k cost[k]·D[k] — the exact quantity the solver charged for
-    # nonag→ag conversions (e.g. reversible Destocked land back to ag). Both dicts are keyed by the
-    # non-ag source k with leaves [to_m, local_r, to_j] over that source's cells at the
-    # previous simulated year; local_r decodes to global cells via get_base_nonag_dvar_k_cell_map.
-    non_ag_transitions_flat = {}
-    if dvar_D_nonag2ag:
-        non_ag_transitions_cost_mat = non_ag_transitions.get_transition_matrix_nonag2ag(
-            data, yr_cal_sim_pre, yr_cal, separate=True
-        )
-        k_cell_map = non_ag_transitions.get_base_nonag_dvar_k_cell_map(data, yr_cal_sim_pre)
-        for lu_name, per_k in non_ag_transitions_cost_mat.items():
-            k = data.NON_AGRICULTURAL_LANDUSES.index(lu_name)  # diagonal: source k pays its OWN nonag→ag cost
-            if k not in per_k or k not in dvar_D_nonag2ag:
-                continue
-            cells = k_cell_map[k]
-            for cost_type, cost_arr in per_k[k].items():
-                val_rj = (cost_arr * dvar_D_nonag2ag[k]).sum(axis=0)                       # Σ over to_m → (ncells_k, N_AG_LUS)
-                full_rj = np.zeros((data.NCELLS, data.N_AG_LUS), dtype=np.float32)
-                full_rj[cells] = val_rj
-                non_ag_transitions_flat[(lu_name, cost_type)] = full_rj
-    if not non_ag_transitions_flat:
-        # Base year, or no non-ag sources present at the previous year → zero placeholder keeps the schema alive.
-        non_ag_transitions_flat[(data.NON_AGRICULTURAL_LANDUSES[0], 'Transition cost (Non-Ag2Ag)')] = (
-            np.zeros((data.NCELLS, data.N_AG_LUS), dtype=np.float32)
-        )
-
-    cost_xr = xr.DataArray(
-        np.stack(list(non_ag_transitions_flat.values())).astype(np.float32),
-        coords={
-            'lu_source': pd.MultiIndex.from_tuples(
-                list(non_ag_transitions_flat.keys()),
-                names= ('From-land-use', 'Cost-type')
-            ),
-            'cell': range(data.NCELLS),
-            'To-land-use': data.AGRICULTURAL_LANDUSES
-        }
-    ).unstack('lu_source'
-    ).chunk({'cell': min(settings.WRITE_CHUNK_SIZE, data.NCELLS)}
-    ).assign_coords(region=('cell', data.REGION_NRM_NAME))
-
-    cost_xr = cost_xr / gap   # annualise: one-off cost over the period → annual rate
-    cost_xr = add_all(cost_xr, ['From-land-use', 'To-land-use', 'Cost-type'])
-
-    cost_df_region = cost_xr.groupby('region'
-        ).sum(dim='cell'
-        ).to_dataframe('Cost ($)'
-        ).reset_index(
-        ).groupby(['region', 'From-land-use', 'To-land-use', 'Cost-type'], dropna=False
-        )['Cost ($)'].sum(
-        ).reset_index(
-        ).assign(Year=yr_cal)
-
-    cost_df_AUS = cost_df_region.groupby(['From-land-use', 'To-land-use', 'Cost-type'],
-        )['Cost ($)'
-        ].sum(
-        ).reset_index(
-        ).assign(region='AUSTRALIA', Year=yr_cal)
-
-    # Valid data layers = the (From-land-use, Cost-type) combos actually built above.
-    valid_layers_transition = pd.MultiIndex.from_tuples(
-        sorted(non_ag_transitions_flat.keys()), names=('From-land-use', 'Cost-type')
+    # ── Cost: a source pays its own land use's non-ag -> ag cost ──
+    save_flow_table_and_layers(
+        data,
+        yr_cal,
+        entries.flow_entries(
+            flows,
+            {
+                'From-land-use': data.NON_AGRICULTURAL_LANDUSES,
+                'To-land-use': data.AGRICULTURAL_LANDUSES,
+                'Cost-type': None,
+            },
+            lambda from_m, from_k, cells, to_m, r, to_j: {
+                cost_type: cost_mrj[to_m, r, to_j]
+                for cost_type, cost_mrj in cost_by_lu[data.NON_AGRICULTURAL_LANDUSES[from_k]][from_k].items()
+            },
+            gap,
+        ),
+        'Cost ($)',
+        path / f'transition_nonag2ag_cost_{yr_cal}.csv',
+        path / f'xr_transition_nonag2ag_cost_{yr_cal}.nc',
     )
-    
-    # Save to csv
-    pd.concat([cost_df_AUS, cost_df_region]
-        ).infer_objects(copy=False
-        ).replace({'dry':'Dryland', 'irr':'Irrigated'}
-        ).to_csv(Path(path) / f'transition_nonag2ag_cost_{yr_cal}.csv', index=False)
-    
-    cost_xr_stacked = cost_xr.stack({
-        'layer': ['From-land-use', 'Cost-type']
-    }).drop_vars('region').sel(layer=valid_layers_transition).compute()
-    
-    # Save valid layers 
-    save2nc(cost_xr_stacked, Path(path) / f'xr_transition_nonag2ag_cost_{yr_cal}.nc')
 
     return f"Non-agricultural to agricultural transition written for year {yr_cal}"
-
 
 
 def write_crosstab(data: Data, yr_cal, path):
