@@ -69,6 +69,12 @@ def get_wreq_matrices(data, yr_idx) -> np.ndarray:
 
     w_req_mrj *= data.REAL_AREA.values[:, np.newaxis]                      # <unit: ML/ha> * <unit: ha/cell> -> <unit: ML/cell>
 
+    # Feedlot module (settings.FEEDLOT_MODE): a year-specific water ratio on the beef land uses.
+    if settings.FEEDLOT_MODE:
+        yr_cal = data.YR_CAL_BASE + yr_idx
+        for lu, ratio in data.FEEDLOT_WATER_RATIO.items():
+            w_req_mrj[:, :, data.AGRICULTURAL_LANDUSES.index(lu)] *= ratio.get(yr_cal, 1.0)
+
     return w_req_mrj
 
 

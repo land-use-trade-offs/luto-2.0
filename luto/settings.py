@@ -78,6 +78,14 @@ DEMAND_REANCHOR_TO_BASE_YEAR = False
 # Productivity trend; 
 PRODUCTIVITY_TREND = 'BAU'           # 'BAU', 'LOW', 'MEDIUM', 'HIGH', 'VERY_HIGH'
 
+# Feedlot module. When True, LUTO reads INPUT_DIR/feedlot_coefficients.csv (built in LUTO_INPUT_2026 under
+# Xinhao_build/PROCESSED/Feedlot_coefficients, whose README gives the method) and keeps the rows of YR_CAL_BASE,
+# FEEDLOT_LEVEL, FEED_EFFICIENCY and CONVERGENCE, 2010 to 2100. The cost, revenue, water and GHG ratios (1 in the base
+# year) multiply 'Beef - modified land' and 'Beef - natural land'; the extra feed per tonne of beef demand (0 in the base
+# year) is added to the crop FEED and PRODUCTION of demand_projections.nc.
+FEEDLOT_MODE = False
+FEEDLOT_LEVEL = 'Medium'            # feedlot share of beef cattle: 'Low', 'Medium', 'High', 'Very_High'
+
 
 # Add CO2 fertilisation effects on agricultural production from GAEZ v4
 CO2_FERT = 'off'   # 'on' or 'off'

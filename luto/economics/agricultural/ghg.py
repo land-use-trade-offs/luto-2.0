@@ -177,6 +177,14 @@ def get_ghg_stubble(data:Data, lu, lm) -> dict[str, np.ndarray]:
     }
 
 
+def feedlot_ghg_ratio(data:Data, lu, yr_idx) -> float:
+    """GHG ratio of the feedlot module (settings.FEEDLOT_MODE) for `lu` in `yr_idx`; 1 when the module is off or `lu`
+    has no ratio. Applied in get_ghg_lvstk and in the ag-management effects that read AGGHG_LVSTK directly."""
+    if settings.FEEDLOT_MODE and lu in data.FEEDLOT_GHG_RATIO:
+        return data.FEEDLOT_GHG_RATIO[lu].get(data.YR_CAL_BASE + yr_idx, 1.0)
+    return 1.0
+
+
 def get_ghg_lvstk(data:Data, lu, lm, yr_idx) -> dict[str, np.ndarray]:
     """Livestock GHG emissions <unit: t/cell> of `lu`+`lm` in `yr_idx` (years after YR_CAL_BASE), by source:
     {source: (cell,) float32}.
@@ -210,8 +218,9 @@ def get_ghg_lvstk(data:Data, lu, lm, yr_idx) -> dict[str, np.ndarray]:
             if 'CO2E' in field and (not settings.USE_GHG_SCOPE_1 or field in settings.CROP_GHG_SCOPE_1)
         }
 
+    feedlot = feedlot_ghg_ratio(data, lu, yr_idx)                                  # 1 unless the feedlot module scales lu
     return {
-        source: (kg_ha / 1000 * data.REAL_AREA.values).astype(np.float32)          # t CO2e/cell
+        source: (kg_ha / 1000 * data.REAL_AREA.values * feedlot).astype(np.float32)  # t CO2e/cell
         for source, kg_ha in kg_ha_by_source.items()
     }
 
@@ -395,6 +404,7 @@ def get_asparagopsis_effect_g_mrj(data:Data, yr_idx, separate=False):
                     data.AGGHG_LVSTK.sel(animal=lvstype, field="CO2E_KG_HEAD_ENTERIC").values
                     * yield_pot
                     * ch4_reduction_perc
+                    * feedlot_ghg_ratio(data, lu, yr_idx)
                     / 1000            # convert to tonnes
                     * data.REAL_AREA.values  # adjust for resfactor
                 )
@@ -499,6 +509,7 @@ def get_ecological_grazing_effect_g_mrj(data:Data, yr_idx, separate=False):
                     data.AGGHG_LVSTK.sel(animal=lvstype, field='CO2E_KG_HEAD_IND_LEACH_RUNOFF').values
                     * yield_pot       # convert to HAs
                     * leach_reduction_perc
+                    * feedlot_ghg_ratio(data, lu, yr_idx)
                     / 1000            # convert to tonnes
                     * data.REAL_AREA.values  # adjust for resfactor
                 )
