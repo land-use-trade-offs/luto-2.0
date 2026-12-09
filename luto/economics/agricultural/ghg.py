@@ -105,6 +105,18 @@ def sum_parts(parts: dict) -> np.ndarray:
     return total
 
 
+def sum_sources(sources: dict) -> np.ndarray:
+    """The sum of a {source: array} dict with NaN skipped (a NaN source adds nothing; a cell NaN in every source sums to
+    0), in its own dtype. It keeps the sums over the emission sources as pandas made them before 3fa28a2d (a
+    DataFrame's .sum(axis=1), skipna): Jinzhu chose this on 2026-12-09 (PR #256 review) over letting a NaN source zero
+    the whole cell. The sub-terms of the ag-management effects are summed by sum_parts, NaN kept, as before."""
+    arrays = list(sources.values())
+    total = np.where(np.isnan(arrays[0]), 0, arrays[0]).astype(arrays[0].dtype)
+    for arr in arrays[1:]:
+        total += np.where(np.isnan(arr), 0, arr).astype(arr.dtype)
+    return total
+
+
 def side_of_parts(parts: dict, subterms: dict, side: str) -> np.ndarray:
     """The sum of the sub-terms of a {sub-term: array} dict that sit on `side` (zeros if none do)."""
     total = np.zeros_like(next(iter(parts.values())))
@@ -234,7 +246,7 @@ def get_ghg_matrices(data:Data, yr_idx, aggregate=True):
             for j, lu in enumerate(data.AGRICULTURAL_LANDUSES):
                 ghg_by_source = get_ghg(data, lu, lm, yr_idx)
                 if ghg_by_source:                                                   # {} where the (lm, lu) does not occur: stays 0
-                    g_mrj[m, :, j] = sum_parts(ghg_by_source)
+                    g_mrj[m, :, j] = sum_sources(ghg_by_source)
         return np.nan_to_num(g_mrj, copy=False)
 
     return {
@@ -251,7 +263,7 @@ def get_irrpast_energy_ghg_matrices(data: Data) -> np.ndarray:
     filter (`get_ghg_lvstk`); with it they are reported, on no constraint row (subterm_row(ENERGY))."""
     g_mrj = np.zeros((data.NLMS, data.NCELLS, data.N_AG_LUS), dtype=np.float32)
     energy_cols = [c for c in data.AGGHG_IRRPAST.data_vars if 'CO2E' in c and c not in settings.CROP_GHG_SCOPE_1]
-    energy_r = sum_parts({field: data.AGGHG_IRRPAST[field].values for field in energy_cols}) / 1000 * data.REAL_AREA.values
+    energy_r = sum_sources({field: data.AGGHG_IRRPAST[field].values for field in energy_cols}) / 1000 * data.REAL_AREA.values
     m = data.LANDMANS.index('irr')
     for j, lu in enumerate(data.AGRICULTURAL_LANDUSES):
         if lu in data.LU_LVSTK:
@@ -264,7 +276,7 @@ def get_stubble_ghg_matrices(data: Data) -> np.ndarray:
     g_mrj = np.zeros((data.NLMS, data.NCELLS, data.N_AG_LUS), dtype=np.float32)
     for lu in data.LU_STUBBLE:
         for m, lm in enumerate(data.LANDMANS):
-            g_mrj[m, :, data.DESC2AGLU[lu]] = sum_parts(get_ghg_stubble(data, lu, lm))
+            g_mrj[m, :, data.DESC2AGLU[lu]] = sum_sources(get_ghg_stubble(data, lu, lm))
     return g_mrj
 
 
@@ -695,7 +707,7 @@ def get_beef_hir_effect_g_mrj(data: Data, yr_idx, separate=False):
     # GHG abatement from livestock density reduction
     for lm_idx, lm in enumerate(data.LANDMANS):
         for j_idx, lu in enumerate(land_uses):
-            destocking[lm_idx, :, j_idx] -= sum_parts(get_ghg_lvstk(data, lu, lm, yr_idx)) * settings.HIR_PRODUCTIVITY_CONTRIBUTION
+            destocking[lm_idx, :, j_idx] -= sum_sources(get_ghg_lvstk(data, lu, lm, yr_idx)) * settings.HIR_PRODUCTIVITY_CONTRIBUTION
 
     parts = {'Regrowth carbon': regrowth, 'Destocking livestock emissions': destocking}
     return parts if separate else sum_parts(parts)
@@ -727,7 +739,7 @@ def get_sheep_hir_effect_g_mrj(data: Data, yr_idx, separate=False):
     # GHG abatement from livestock density reduction
     for lm_idx, lm in enumerate(data.LANDMANS):
         for j_idx, lu in enumerate(land_uses):
-            destocking[lm_idx, :, j_idx] -= sum_parts(get_ghg_lvstk(data, lu, lm, yr_idx)) * settings.HIR_PRODUCTIVITY_CONTRIBUTION
+            destocking[lm_idx, :, j_idx] -= sum_sources(get_ghg_lvstk(data, lu, lm, yr_idx)) * settings.HIR_PRODUCTIVITY_CONTRIBUTION
 
 
     parts = {'Regrowth carbon': regrowth, 'Destocking livestock emissions': destocking}
