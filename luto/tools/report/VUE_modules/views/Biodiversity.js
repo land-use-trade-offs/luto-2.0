@@ -249,7 +249,8 @@ window.BiodiversityView = {
     }
 
     // The index of the metric's maps: a category's combo index, or an item family's item index —
-    // then the item shown (kept if the family lists it, else the first) and its files.
+    // then the item shown (kept if the family lists it, else the first) and its files. The list is
+    // the items with a map (Jinzhu, 2026-12-09).
     async function ensureIndexLoaded(metric, cat) {
       const items = mapRegister[metric]?.items;
       const entry = items ?? mapRegister[metric]?.[cat];
@@ -270,12 +271,22 @@ window.BiodiversityView = {
     }
 
     // An item's map and chart files; only the last item asked for is kept (a slow file can land
-    // after the user has picked another).
-    async function loadItem(item) {
+    // after the user has picked another). One load per item: a second call for an item still loading
+    // (ensureIndexLoaded and the selectSpecies watcher both ask) waits on the first, which alone reads
+    // the files' globals before deleting them.
+    const itemLoads = new Map();                                       // key -> the load in flight
+    function loadItem(item) {
       const metric = selectMetric.value;
       const key = `${metric}||${item}`;
       latestItem = key;
-      if (loadedItem === key) return;
+      if (loadedItem === key) return Promise.resolve();
+      if (!itemLoads.has(key)) {
+        itemLoads.set(key, readItem(metric, item, key).finally(() => itemLoads.delete(key)));
+      }
+      return itemLoads.get(key);
+    }
+
+    async function readItem(metric, item, key) {
       const mapEntry = mapRegister[metric].items;
       const chartEntry = chartRegister[metric].items;
       const fileName = window[mapEntry.indexName].items[item];
@@ -382,14 +393,28 @@ window.BiodiversityView = {
 
       METRIC_LABELS['GBF3_NVIS'] = 'GBF3 (NVIS)';
 
-      const enabledMetrics = ['quality'];
-      for (const [metric, settingKey] of Object.entries(METRIC_TO_SETTING)) {
-        if (metric === 'quality') continue;
-        if (!mapRegister[metric]) continue;
-        if (settingKey === null || runScenario[settingKey] !== 'off') {
-          enabledMetrics.push(metric);
-        }
-      }
+      // A metric is listed when its setting is on AND its writer wrote maps (Jinzhu, 2026-12-09): its map
+      // index loads (an item family's: the item index, with at least one item; the others: their first
+      // category's). A writer can write nothing with its setting on, e.g. WRITE_GBF3_NVIS 'selected' with
+      // no group targeted: then the metric is left out rather than shown empty.
+      const candidates = Object.entries(METRIC_TO_SETTING)
+        .filter(([metric, settingKey]) => metric !== 'quality' && mapRegister[metric]
+                                          && (settingKey === null || runScenario[settingKey] !== 'off'))
+        .map(([metric]) => metric);
+      const indexOf = metric => mapRegister[metric].items
+        ?? ALL_CATEGORIES.map(cat => mapRegister[metric][cat]).find(entry => entry?.indexPath);
+      const loaded = await Promise.allSettled(candidates.map(metric => {
+        const entry = indexOf(metric);
+        return window[entry.indexName] ? Promise.resolve() : loadScript(entry.indexPath, entry.indexName, VIEW_NAME);
+      }));
+      indexTick.value++;
+      const enabledMetrics = ['quality', ...candidates.filter((metric, position) => {
+        const entry = indexOf(metric);
+        const wrote = loaded[position].status === 'fulfilled'
+          && (!mapRegister[metric].items || Object.keys(window[entry.indexName]?.items ?? {}).length > 0);
+        if (!wrote) console.warn(`Biodiversity: ${metric} is on but wrote no maps (${entry.indexPath}); not listed`);
+        return wrote;
+      })];
       availableMetrics.value = enabledMetrics;
 
       if (enabledMetrics.includes('GBF2')) {
