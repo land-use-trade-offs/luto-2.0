@@ -50,7 +50,7 @@ window.ChartService = {
       },
       GBF3_NVIS: {
         // one chart JS per item (create_report_data.write_item_charts): overview_sum, Sum, Ag, Am, NonAg of it
-        items: { folder: "data/GBF3_NVIS", varPrefix: "BIO_GBF3_NVIS" },
+        items: { indexPath: "data/GBF3_NVIS/index.js", indexName: "BIO_GBF3_NVIS__index", folder: "data/GBF3_NVIS", varPrefix: "BIO_GBF3_NVIS" },
         // every (region, item) with a target: its score and target per year (Home's target cards)
         targets: {
           path: "data/BIO_GBF3_NVIS_target_summary.js",
@@ -59,7 +59,7 @@ window.ChartService = {
       },
       GBF4_SNES: {
         // one chart JS per item (create_report_data.write_item_charts): overview_sum, Sum, Ag, Am, NonAg of it
-        items: { folder: "data/GBF4_SNES", varPrefix: "BIO_GBF4_SNES" },
+        items: { indexPath: "data/GBF4_SNES/index.js", indexName: "BIO_GBF4_SNES__index", folder: "data/GBF4_SNES", varPrefix: "BIO_GBF4_SNES" },
         // every (region, item) with a target: its score and target per year (Home's target cards)
         targets: {
           path: "data/BIO_GBF4_SNES_target_summary.js",
@@ -68,7 +68,7 @@ window.ChartService = {
       },
       GBF4_ECNES: {
         // one chart JS per item (create_report_data.write_item_charts): overview_sum, Sum, Ag, Am, NonAg of it
-        items: { folder: "data/GBF4_ECNES", varPrefix: "BIO_GBF4_ECNES" },
+        items: { indexPath: "data/GBF4_ECNES/index.js", indexName: "BIO_GBF4_ECNES__index", folder: "data/GBF4_ECNES", varPrefix: "BIO_GBF4_ECNES" },
         // every (region, item) with a target: its score and target per year (Home's target cards)
         targets: {
           path: "data/BIO_GBF4_ECNES_target_summary.js",
@@ -97,7 +97,7 @@ window.ChartService = {
       },
       GBF8_SPECIES: {
         // one chart JS per item (create_report_data.write_item_charts): Ag, Am, NonAg of it
-        items: { folder: "data/GBF8_SPECIES", varPrefix: "BIO_GBF8_SPECIES" },
+        items: { indexPath: "data/GBF8_SPECIES/index.js", indexName: "BIO_GBF8_SPECIES__index", folder: "data/GBF8_SPECIES", varPrefix: "BIO_GBF8_SPECIES" },
         overview: {
           sum: {
             path: "data/BIO_GBF8_SPECIES_overview_sum.js",

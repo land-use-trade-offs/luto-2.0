@@ -2511,7 +2511,8 @@ def write_biodiversity_GBF3_NVIS_scores(data: Data, yr_cal: int, path: str | Pat
             )
         return rows
 
-    outside = baseline[['region', item, 'region_level']].assign(**{'Area Weighted Score (ha)': baseline['BASE_OUTSIDE_SCORE']}, Year=yr_cal, Type='Outside LUTO study area')
+    listed = baseline[baseline[item].isin(items)]                                     # the items written ('selected': the constrained ones)
+    outside = listed[['region', item, 'region_level']].assign(**{'Area Weighted Score (ha)': listed['BASE_OUTSIDE_SCORE']}, Year=yr_cal, Type='Outside LUTO study area')
 
     # ── The CSVs ──
     (
@@ -2724,7 +2725,8 @@ def write_biodiversity_GBF4_SNES_scores(data: Data, yr_cal: int, path: str | Pat
             )
         return rows
 
-    outside = baseline[['region', item, 'region_level']].assign(**{'Area Weighted Score (ha)': baseline['BASE_OUTSIDE_SCORE']}, Year=yr_cal, Type='Outside LUTO study area')
+    listed = baseline[baseline[item].isin(items)]                                     # the items written ('selected': the constrained ones)
+    outside = listed[['region', item, 'region_level']].assign(**{'Area Weighted Score (ha)': listed['BASE_OUTSIDE_SCORE']}, Year=yr_cal, Type='Outside LUTO study area')
 
     # ── The CSVs ──
     (
@@ -2937,7 +2939,8 @@ def write_biodiversity_GBF4_ECNES_scores(data: Data, yr_cal: int, path: str | Pa
             )
         return rows
 
-    outside = baseline[['region', item, 'region_level']].assign(**{'Area Weighted Score (ha)': baseline['BASE_OUTSIDE_SCORE']}, Year=yr_cal, Type='Outside LUTO study area')
+    listed = baseline[baseline[item].isin(items)]                                     # the items written ('selected': the constrained ones)
+    outside = listed[['region', item, 'region_level']].assign(**{'Area Weighted Score (ha)': listed['BASE_OUTSIDE_SCORE']}, Year=yr_cal, Type='Outside LUTO study area')
 
     # ── The CSVs ──
     (

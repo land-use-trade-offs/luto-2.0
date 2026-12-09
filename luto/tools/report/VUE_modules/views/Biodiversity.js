@@ -248,50 +248,67 @@ window.BiodiversityView = {
       return rawTree;
     }
 
-    // The index of the metric's maps: a category's combo index, or an item family's item index —
-    // then the item shown (kept if the family lists it, else the first) and its files.
+    // The index of the metric's maps: a category's combo index, or an item family's item indexes —
+    // then the item shown (kept if the family lists it, else the first) and its files. An item family
+    // lists every item with a map or a chart: an item with no score inside LUTO has no map file, but
+    // its chart (the baseline outside LUTO) is still shown.
     async function ensureIndexLoaded(metric, cat) {
       const items = mapRegister[metric]?.items;
-      const entry = items ?? mapRegister[metric]?.[cat];
-      if (entry?.indexName && !window[entry.indexName]) {
+      const indexes = items ? [items, chartRegister[metric].items] : [mapRegister[metric]?.[cat]];
+      const missing = indexes.filter(entry => entry?.indexName && !window[entry.indexName]);
+      if (missing.length) {
         isLoadingData.value = true;
         try {
-          await loadScript(entry.indexPath, entry.indexName, VIEW_NAME);
+          await Promise.allSettled(missing.map(entry => loadScript(entry.indexPath, entry.indexName, VIEW_NAME)));   // a family with no charts: no chart index
         } finally {
           isLoadingData.value = false;
           indexTick.value++;
         }
       }
       if (!items) return;
-      availableSpecies.value = Object.keys(window[items.indexName]?.items ?? {});
+      availableSpecies.value = [...new Set([
+        ...Object.keys(window[items.indexName]?.items ?? {}),
+        ...Object.keys(window[chartRegister[metric].items.indexName]?.items ?? {}),
+      ])].sort();
       const keep = [selectSpecies.value, previousSelections.value[cat]?.species].find(item => availableSpecies.value.includes(item));
       selectSpecies.value = keep ?? (availableSpecies.value[0] || '');
       if (selectSpecies.value) await loadItem(selectSpecies.value);
     }
 
     // An item's map and chart files; only the last item asked for is kept (a slow file can land
-    // after the user has picked another).
-    async function loadItem(item) {
+    // after the user has picked another). One load per item: a second call for an item still loading
+    // (ensureIndexLoaded and the selectSpecies watcher both ask) waits on the first, which alone reads
+    // the files' globals before deleting them.
+    const itemLoads = new Map();                                       // key -> the load in flight
+    function loadItem(item) {
       const metric = selectMetric.value;
       const key = `${metric}||${item}`;
       latestItem = key;
-      if (loadedItem === key) return;
+      if (loadedItem === key) return Promise.resolve();
+      if (!itemLoads.has(key)) {
+        itemLoads.set(key, readItem(metric, item, key).finally(() => itemLoads.delete(key)));
+      }
+      return itemLoads.get(key);
+    }
+
+    async function readItem(metric, item, key) {
       const mapEntry = mapRegister[metric].items;
       const chartEntry = chartRegister[metric].items;
-      const fileName = window[mapEntry.indexName].items[item];
-      const mapVar = `${mapEntry.varPrefix}__${fileName}`;
-      const chartVar = `${chartEntry.varPrefix}__${fileName}`;
+      const mapFile = window[mapEntry.indexName]?.items?.[item];             // undefined: the item has no map file
+      const chartFile = window[chartEntry.indexName]?.items?.[item];         // undefined: the item has no chart file
+      const mapVar = `${mapEntry.varPrefix}__${mapFile}`;
+      const chartVar = `${chartEntry.varPrefix}__${chartFile}`;
       isLoadingData.value = true;
       try {
         await Promise.allSettled([
-          loadScript(`${mapEntry.folder}/${fileName}.js`, mapVar, VIEW_NAME),
-          loadScript(`${chartEntry.folder}/${fileName}.js`, chartVar, VIEW_NAME),     // an item without a chart: no file
+          mapFile ? loadScript(`${mapEntry.folder}/${mapFile}.js`, mapVar, VIEW_NAME) : null,
+          chartFile ? loadScript(`${chartEntry.folder}/${chartFile}.js`, chartVar, VIEW_NAME) : null,
         ]);
       } finally {
         isLoadingData.value = false;
       }
-      const map = window[mapVar] ?? null;
-      const charts = window[chartVar] ?? null;
+      const map = mapFile ? (window[mapVar] ?? null) : { tree: {}, layers: {} };   // no map file: an empty map, so the "no map layer" notice shows
+      const charts = chartFile ? (window[chartVar] ?? null) : null;
       delete window[mapVar];
       delete window[chartVar];
       if (latestItem !== key) return;
