@@ -49,33 +49,8 @@ window.ChartService = {
         },
       },
       GBF3_NVIS: {
-        Sum: {
-          path: "data/BIO_GBF3_NVIS_Sum.js",
-          name: "BIO_GBF3_NVIS_Sum",
-          paged: true,
-        },
-        Ag: {
-          path: "data/BIO_GBF3_NVIS_Ag.js",
-          name: "BIO_GBF3_NVIS_Ag",
-          paged: true,
-        },
-        "Ag Mgt": {
-          path: "data/BIO_GBF3_NVIS_Am.js",
-          name: "BIO_GBF3_NVIS_Am",
-          paged: true,
-        },
-        "Non-Ag": {
-          path: "data/BIO_GBF3_NVIS_NonAg.js",
-          name: "BIO_GBF3_NVIS_NonAg",
-          paged: true,
-        },
-        overview: {
-          sum: {
-            path: "data/BIO_GBF3_NVIS_overview_sum.js",
-            name: "BIO_GBF3_NVIS_overview_sum",
-            paged: true,
-          },
-        },
+        // one chart JS per item (create_report_data.write_item_charts): overview_sum, Sum, Ag, Am, NonAg of it
+        items: { folder: "data/GBF3_NVIS", varPrefix: "BIO_GBF3_NVIS" },
         // every (region, item) with a target: its score and target per year (Home's target cards)
         targets: {
           path: "data/BIO_GBF3_NVIS_target_summary.js",
@@ -83,33 +58,8 @@ window.ChartService = {
         },
       },
       GBF4_SNES: {
-        Sum: {
-          path: "data/BIO_GBF4_SNES_Sum.js",
-          name: "BIO_GBF4_SNES_Sum",
-          paged: true,
-        },
-        Ag: {
-          path: "data/BIO_GBF4_SNES_Ag.js",
-          name: "BIO_GBF4_SNES_Ag",
-          paged: true,
-        },
-        "Ag Mgt": {
-          path: "data/BIO_GBF4_SNES_Am.js",
-          name: "BIO_GBF4_SNES_Am",
-          paged: true,
-        },
-        "Non-Ag": {
-          path: "data/BIO_GBF4_SNES_NonAg.js",
-          name: "BIO_GBF4_SNES_NonAg",
-          paged: true,
-        },
-        overview: {
-          sum: {
-            path: "data/BIO_GBF4_SNES_overview_sum.js",
-            name: "BIO_GBF4_SNES_overview_sum",
-            paged: true,
-          },
-        },
+        // one chart JS per item (create_report_data.write_item_charts): overview_sum, Sum, Ag, Am, NonAg of it
+        items: { folder: "data/GBF4_SNES", varPrefix: "BIO_GBF4_SNES" },
         // every (region, item) with a target: its score and target per year (Home's target cards)
         targets: {
           path: "data/BIO_GBF4_SNES_target_summary.js",
@@ -117,33 +67,8 @@ window.ChartService = {
         },
       },
       GBF4_ECNES: {
-        Sum: {
-          path: "data/BIO_GBF4_ECNES_Sum.js",
-          name: "BIO_GBF4_ECNES_Sum",
-          paged: true,
-        },
-        Ag: {
-          path: "data/BIO_GBF4_ECNES_Ag.js",
-          name: "BIO_GBF4_ECNES_Ag",
-          paged: true,
-        },
-        "Ag Mgt": {
-          path: "data/BIO_GBF4_ECNES_Am.js",
-          name: "BIO_GBF4_ECNES_Am",
-          paged: true,
-        },
-        "Non-Ag": {
-          path: "data/BIO_GBF4_ECNES_NonAg.js",
-          name: "BIO_GBF4_ECNES_NonAg",
-          paged: true,
-        },
-        overview: {
-          sum: {
-            path: "data/BIO_GBF4_ECNES_overview_sum.js",
-            name: "BIO_GBF4_ECNES_overview_sum",
-            paged: true,
-          },
-        },
+        // one chart JS per item (create_report_data.write_item_charts): overview_sum, Sum, Ag, Am, NonAg of it
+        items: { folder: "data/GBF4_ECNES", varPrefix: "BIO_GBF4_ECNES" },
         // every (region, item) with a target: its score and target per year (Home's target cards)
         targets: {
           path: "data/BIO_GBF4_ECNES_target_summary.js",
@@ -171,25 +96,14 @@ window.ChartService = {
         },
       },
       GBF8_SPECIES: {
-        Ag: {
-          path: "data/BIO_GBF8_SPECIES_Ag.js",
-          name: "BIO_GBF8_SPECIES_Ag",
-        },
-        "Ag Mgt": {
-          path: "data/BIO_GBF8_SPECIES_Am.js",
-          name: "BIO_GBF8_SPECIES_Am",
-        },
-        "Non-Ag": {
-          path: "data/BIO_GBF8_SPECIES_NonAg.js",
-          name: "BIO_GBF8_SPECIES_NonAg",
-        },
+        // one chart JS per item (create_report_data.write_item_charts): Ag, Am, NonAg of it
+        items: { folder: "data/GBF8_SPECIES", varPrefix: "BIO_GBF8_SPECIES" },
         overview: {
           sum: {
             path: "data/BIO_GBF8_SPECIES_overview_sum.js",
             name: "BIO_GBF8_SPECIES_overview_sum",
           },
         },
-        // every species with a target: its score and target per year (Home's target cards)
         targets: {
           path: "data/BIO_GBF8_SPECIES_target_summary.js",
           name: "BIO_GBF8_SPECIES_target_summary",
@@ -400,10 +314,6 @@ window.ChartService = {
     },
     Transition: {
       Area: {
-        start_end: {
-          path: "data/Transition_start_end_area.js",
-          name: "Transition_start_end_area",
-        },
         Ag2Ag: {
           path: "data/Transition_ag2ag_area.js",
           name: "Transition_ag2ag_area",

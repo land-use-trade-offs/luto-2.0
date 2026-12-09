@@ -119,8 +119,7 @@ VUE_modules/
 │   ├── BIO_GBF2/GBF3_NVIS/GBF4_SNES/GBF4_ECNES/GBF8_GROUP/GBF8_SPECIES_Ag/Am/NonAg.js
 │   ├── BIO_*_overview_*.js / BIO_ranking.js
 │   ├── Renewable_energy_Am.js
-│   ├── Transition_ag2ag_area.js        # Chart heatmap: region → from_water → to_water → year → leaf
-│   └── Transition_start_end_area.js    # Chart heatmap: region → from_water → to_water → leaf (no year)
+│   └── Transition_ag2ag_area.js        # Chart heatmap: region → from_water → to_water → year → leaf
 │
 ├── lib/                                # Locally bundled libraries (offline-capable)
 ├── assets/                             # Raw JSON (input to dataTransform scripts)
@@ -226,7 +225,6 @@ Registry of all chart/heatmap data JS files, keyed by `chartCategories[module][c
 | Water | NRM ranking | — |
 | Water | **Watershed** | overview |
 | Renewable | Ag Mgt | `Renewable_energy_Am.js` |
-| Transition | start_end | `Transition_start_end_area.js` |
 | Transition | Ag2Ag | `Transition_ag2ag_area.js` |
 | Supporting | info | `Supporting_info.js` |
 
@@ -342,7 +340,7 @@ Searchable dropdown for long option lists (e.g. land use names). Wraps Element P
 - **Economics Transition types**: `Ag2Ag`, `NonAg2Ag` sit under the `Ag` category; `Ag2NonAg`, `NonAg2NonAg` under `Non-Ag`; both treat lm as irrelevant (always `ALL`)
 - **Biodiversity metric gating**: `BiodiversityView` reads `window.SupportingInfo.settings` and hides any metric whose setting value is `'off'`; `quality` metric is always shown
 - **Water NRM vs Watershed**: `WaterView` has two tabs — NRM (full progressive selection) and Watershed (overview chart only, no map)
-- **Transition SubCat auto-discovery**: `Transition.js` derives its SubCat buttons from `Object.keys(MapService.mapCategories['Transition'])` — adding a new transition type requires only a `MapService.js` + `ChartService.js` entry; `Transition.js` is never edited. The `start_end` SubCat loads a chart-only heatmap (no map).
+- **Transition SubCat auto-discovery**: `Transition.js` derives its SubCat buttons from `Object.keys(MapService.mapCategories['Transition'])` — adding a new transition type requires only a `MapService.js` + `ChartService.js` entry; `Transition.js` is never edited.
 
 ## Setup and Usage
 

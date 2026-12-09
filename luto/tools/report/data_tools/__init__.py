@@ -94,12 +94,7 @@ def get_all_files(data_root):
     file_paths = []
 
     # Walk through the folder and its subfolders
-    for folder, dirnames, filenames in Path(data_root).walk():
-        # Chunked biodiversity outputs (<base>_{year}_chunks) are read straight off disk by
-        # create_report_layers.find_chunks_dirs(), never through this index. Prune them so their
-        # chunk_*.nc / manifest.json neither spam the Unknown-file report nor add hundreds of rows
-        # sharing one (Year, category, base_name) key.
-        dirnames[:] = [d for d in dirnames if not re.search(r'_\d{4}_chunks$', d)]
+    for folder, _, filenames in Path(data_root).walk():
         for filename in filenames:
             # Create the full path to the file by joining the foldername and filename
             file_path = str(folder / filename)              # a str: the paths below are matched as text
@@ -155,6 +150,11 @@ def hex_color_to_numeric(hex: str) -> tuple:
     if len(hex) == 6:
         hex = hex + 'FF'  # Add full opacity if alpha is not provided
     return tuple(int(hex[i:i+2], 16) for i in (0, 2, 4, 6))
+
+
+def safe_key(s: str) -> str:
+    """Convert arbitrary string to a safe filename/JS-variable suffix (the map and chart files of a GBF item are named by it)."""
+    return re.sub(r'[^a-zA-Z0-9]+', '_', str(s)).strip('_')
 
 
 def rename_reorder_hierarchy(sel: dict) -> dict:

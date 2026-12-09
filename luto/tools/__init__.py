@@ -30,6 +30,7 @@ import os
 import time
 import traceback
 import functools
+import weakref
 from contextlib import redirect_stdout, redirect_stderr
 
 import numpy as np
@@ -44,6 +45,36 @@ from datetime import datetime
 from matplotlib import pyplot as plt
 
 import luto.settings as settings
+
+
+def cache_last_call(function):
+    """Keep `function`'s last result: called again with the same Data object (its first argument) and the same other
+    arguments, it returns that result; any other call computes anew and replaces it (one result kept, as
+    lru_cache(maxsize=1)). The Data is held weakly: the cache never keeps a Data alive (a RES1 Data is ~93 GB; a joblib
+    worker unpickles a new one for every task, a script may load several), and the result is dropped when its Data is
+    freed. The result is shared by every caller: never change it in place. `cache_clear()` forgets it, as lru_cache's.
+    The entry is one tuple, set and read whole, so threads calling at once (row_inputs' threaded get_*) at worst
+    compute twice."""
+    last = {}
+
+    def forget(data_ref):                                             # the Data is freed: drop its result, if still held
+        entry = last.get('entry')
+        if entry is not None and entry[0] is data_ref:
+            last.pop('entry', None)
+
+    @functools.wraps(function)
+    def cached(data, *args, **kwargs):
+        key = (args, tuple(sorted(kwargs.items())))
+        entry = last.get('entry')
+        if entry is not None and entry[0]() is data and entry[1] == key:
+            return entry[2]
+        last.pop('entry', None)                                       # the old result goes before the new one is computed
+        result = function(data, *args, **kwargs)
+        last['entry'] = (weakref.ref(data, forget), key, result)
+        return result
+
+    cached.cache_clear = last.clear
+    return cached
 
 
 def write_timestamp():
@@ -95,6 +126,18 @@ def get_base_held(dvar: np.ndarray) -> np.ndarray:
     Both key off the same ROUND_DECIMALS floor, and every dvar that reaches the column space passes through one
     or the other."""
     return np.where(dvar > 10 ** (-settings.ROUND_DECIMALS), dvar, 0).astype(np.float32)
+
+
+def sum_sources_to_mrj(data, tables_by_lm) -> np.ndarray:
+    """One land management's table at a time, in `data.LANDMANS` order, each with (lu, lm, source) columns over the
+    cells: every land use's sources summed, as an (lm, cell, lu) float32 array."""
+    out_mrj = np.zeros((data.NLMS, data.NCELLS, data.N_AG_LUS), np.float32)
+    for m, table in enumerate(tables_by_lm):
+        out_jr = np.zeros((data.N_AG_LUS, data.NCELLS), np.float32)        # summed per land use, then laid as (cell, lu)
+        for (lu, _lm, _source), column in table.items():
+            out_jr[data.DESC2AGLU[lu]] += column.to_numpy()
+        out_mrj[m] = out_jr.T
+    return out_mrj
 
 
 def lumap2ag_l_mrj(lumap, lmmap):

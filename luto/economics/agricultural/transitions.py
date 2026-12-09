@@ -28,7 +28,6 @@ import luto.tools as tools
 import luto.data as Data
 import luto.economics.agricultural.ghg as ag_ghg
 
-from functools import lru_cache
 from luto import settings
 from typing import Dict
 from luto.data import Data
@@ -36,7 +35,7 @@ from luto.economics.agricultural.water import get_wreq_matrices
 
 
 
-@lru_cache(maxsize=1)
+@tools.cache_last_call
 def get_base_dvar_mj_cell_map(data: Data, base_year: int) -> dict:
     """{(from_m, from_j): cells} — the source cells of every base-year ag (lm, lu) above the ROUND_DECIMALS noise floor.
     One map (cached per (data, base_year)) feeds the solver's per-source slices, target eligibility and ghg.py.
@@ -124,7 +123,7 @@ def get_transition_matrices_ag2ag(data: Data, yr_idx: int, from_m: int, from_j: 
     e_mrj = np.stack([e_rj, e_rj], axis=0).astype(np.float32)                       # (NLMS, n, N_AG)
 
     # ── Water licence delta (source-parameterised), amortised like Establishment above ──
-    w_mrj       = get_wreq_matrices(data, yr_idx)                                   # <ML/cell> (lru_cached)
+    w_mrj       = get_wreq_matrices(data, yr_idx)                                   # <ML/cell> (cached, tools.cache_last_call)
     w_raw_mrj   = tools.get_ag_to_ag_water_delta_matrix(data, from_m, from_j, cells, w_mrj, yr_idx)
     w_delta_mrj = tools.amortise(w_raw_mrj).astype(np.float32)
 

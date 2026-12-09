@@ -631,69 +631,14 @@ The Vue.js reporting interface aggregates chart data at the land use (`lu`) leve
 
 This maintains consistency between spatial maps and statistical charts, ensuring synchronized filtering throughout the interactive dashboard.
 
-## Colorbar Range: MAX_CELL_MAGNITUDE Design
+## Colorbar Range: value_range in each map file
 
-Each map layer in the report needs a consistent `min_max` colorbar range that spans **all simulated years**, not just a single year. This is achieved via `MAX_CELL_MAGNITUDE` in `write_output.py`.
+Each map layer's colour range is stored in its own NetCDF file; there is no cross-year collection in the write and no `max_cell_magnitudes.json` (`MAX_CELL_MAGNITUDE` and `get_mag` were retired on 2026-12-09).
 
-### Pipeline
+1. **Write** — `write_output.save_layers` computes, for every layer, the [0.5 %, 99.5 %] quantiles of its finite non-zero values (NaN for a layer with none, and for code layers such as the mosaic) and `save2nc` stores them beside `data` as the variable `value_range(layer, bound)`, `bound` = `low`, `high`.
+2. **Report** — `create_report_layers.value_range(files_df, by=None)` reads `value_range` from every file in `files_df` (every year of the kind) and returns the min of the lows and the max of the highs: one `(low, high)` for all layers, or with `by=<level of the layer index>` (e.g. `'Commodity'`, `'backend'`) one range per label. Layers without a range are left out; a group with none gets `(0, 0)`. The result is embedded as `min_max` in each map layer's JSON entry, so the range spans every simulated year.
 
-1. **`get_mag(arr)`** — called once per output xarray per year. Returns `[MIN_P-quantile, MAX_P-quantile]` (currently `[0.5%, 99.5%]`) of non-zero cell values. Using quantiles avoids extreme outliers distorting the colorbar.
-
-2. **`MAX_CELL_MAGNITUDE`** — a plain pre-initialized 2-level dict (defined near the top of `write_output.py`). Each leaf is a list that accumulates `[min_q, max_q]` pairs from every year's parallel job:
-
-   ```python
-   MAX_CELL_MAGNITUDE = {
-       'area':                     {'ag': [], 'non_ag': [], 'am': []},
-       'bio_quality':              {'ag': [], 'non_ag': [], 'am': [], 'all': []},
-       'biodiversity_GBF2':        {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
-       'biodiversity_GBF3':        {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
-       'biodiversity_GBF4_SNES':   {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
-       'biodiversity_GBF4_ECNES':  {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
-       'biodiversity_GBF8':        {'ag': [], 'non_ag': [], 'am': []},
-       'Economics_ag':             {'ag_revenue': [], 'ag_cost': [], 'ag2ag_cost': [], 'non_ag2ag_cost': [], 'profit_ag': []},
-       'Economics_am':             {'am_revenue': [], 'am_cost': [], 'am_profit': []},
-       'Economics_non_ag':         {'non_ag_revenue': [], 'non_ag_cost': [], 'nonag2nonag_cost': [], 'ag2nonag_cost': [], 'non_ag_profit': []},
-       'Economics_sum':            {'sum_profit': []},
-       'ghg_emission':             {'ag': [], 'non_ag': [], 'ag_man': [], 'transition': [], 'sum': []},
-       'production':               defaultdict(list),  # commodity names are dynamic
-       'water_yield':              {'ag': [], 'non_ag': [], 'am': [], 'sum': []},
-       'renewable_energy':         [],                 # 1-level (no sub-key)
-       'renewable_existing_dvar':  [],                 # 1-level
-       'transition_area':          {'ag2ag': [], 'ag2non_ag': []},
-   }
-   ```
-
-   Two-level keys (e.g. `area → ag`) use a nested dict. Single-level keys (`renewable_energy`, `renewable_existing_dvar`) use a bare list. `production` uses `defaultdict(list)` because commodity names are not known at module load time.
-
-3. **Merge loop** — after each parallel job returns `(msg, mag)`, the driver checks the *target* type to dispatch:
-
-   ```python
-   target = MAX_CELL_MAGNITUDE[top_key]
-   if isinstance(target, list):
-       target.extend(sub)           # 1-level leaf
-   else:
-       for sub_key, vals in sub.items():
-           target[sub_key].extend(vals)  # 2-level leaf
-   ```
-
-4. **Serialization** — after all years complete, lists are NaN-cleaned and written to `max_cell_magnitudes.json`:
-
-   ```python
-   clean = lambda lst: [0.0 if np.isnan(v) else float(v) for v in lst]
-   json.dump(
-       {k: (clean(v) if isinstance(v, list) else {sk: clean(sv) for sk, sv in v.items()})
-        for k, v in MAX_CELL_MAGNITUDE.items()},
-       f, indent=2
-   )
-   ```
-
-5. **`create_report_layers.py`** loads `max_cell_magnitudes.json` and takes `(min(vals), max(vals))` across the accumulated list to get the cross-year colorbar range, which is embedded as `min_max` in each map layer's JSON entry.
-
-### Key invariants
-
-- `get_mag` always returns a 2-element list `[float, float]` — never a scalar.
-- Water yield is the exception: it returns raw `(min, max)` tuples via `.min().item()` / `.max().item()` rather than quantiles, because water yield can legitimately be zero over large areas.
-- Do **not** add a new output type without adding its key to `MAX_CELL_MAGNITUDE` — missing keys will raise `KeyError` at merge time.
+A new map writer only has to go through `save_layers`; the report picks the files it needs by name and asks `value_range` for their range.
 
 ## Carbon Sequestration Data Format
 

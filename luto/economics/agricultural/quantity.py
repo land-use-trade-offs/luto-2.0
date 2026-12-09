@@ -20,6 +20,8 @@
 """
 Pure functions for calculating the production quantities of agricultural commodities.
 """
+import weakref
+
 import numpy as np
 import luto.settings as settings
 
@@ -69,7 +71,8 @@ def get_ccimpact(data, lu, lm, yr_idx):
 
     Kept for the year (`get_ccimpact.results`): a solve step asks for the same (lu, lm) several times (288 calls, at most
     56 distinct, at RES5), and the next year never asks for this year's again, so a new year (or a new Data) drops the
-    previous year's results (about 2 GB at RES1, 38 MB each). The arrays are read-only: every caller shares them.
+    previous year's results (about 2 GB at RES1, 38 MB each). The arrays are read-only: every caller shares them. The
+    Data is held weakly (as tools.cache_last_call): the results never keep a Data alive and go when it is freed.
 
     Parameters
     - data: The data object containing climate change impact data.
@@ -105,16 +108,17 @@ def get_ccimpact(data, lu, lm, yr_idx):
         return impact
 
     results = get_ccimpact.results
-    if results.get('year') != (data, yr_idx):                          # a new year: the previous year's results go
+    year = results.get('year')
+    if year is None or year[0]() is not data or year[1] != yr_idx:     # a new year or a new Data: the previous results go
         results.clear()
-        results['year'] = (data, yr_idx)                                 # the Data itself, not its id: a freed id can be reused
+        results['year'] = (weakref.ref(data, lambda _: results.clear()), yr_idx)   # weakly: a freed Data drops its results
     if (lu, lm) not in results:
         results[(lu, lm)] = _get_ccimpact()
     return results[(lu, lm)]
 
 
-get_ccimpact.results = {}                                                # {'year': (data, yr_idx), (lu, lm): the multiplier}
-get_ccimpact.cache_clear = get_ccimpact.results.clear                    # as an lru_cache's, for tools.write_input
+get_ccimpact.results = {}                                                # {'year': (weakref to data, yr_idx), (lu, lm): the multiplier}
+get_ccimpact.cache_clear = get_ccimpact.results.clear                    # as tools.cache_last_call's, for tools.write_input
 
 
 # The share of the feed per head (data.FEED_PER_HEAD) that comes from pasture, by livestock type

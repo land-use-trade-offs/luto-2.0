@@ -25,12 +25,11 @@ Pure functions to calculate greenhouse gas emissions by lm, lu.
 
 import itertools
 import numpy as np
-import pandas as pd
 
 from luto.data import Data
 from luto import settings
 from luto.economics.agricultural.quantity import get_yield_pot, lvs_veg_types, get_stubble_yield_pot
-from functools import lru_cache
+from luto import tools
 
 
 # The GHG constraint has two rows: agriculture-sector emissions ('AG') and net LULUCF ('LULUCF'). Every emission
@@ -98,11 +97,23 @@ TRANSITION_GHG_SIDE = 'LULUCF'
 
 
 def sum_parts(parts: dict) -> np.ndarray:
-    """The sum of a {sub-term: array} dict, in its own dtype."""
+    """The sum of a {name: array} dict (sub-terms, sources), in its own dtype."""
     arrays = list(parts.values())
     total = arrays[0].copy()
     for arr in arrays[1:]:
         total += arr
+    return total
+
+
+def sum_sources(sources: dict) -> np.ndarray:
+    """The sum of a {source: array} dict with NaN skipped (a NaN source adds nothing; a cell NaN in every source sums to
+    0), in its own dtype. It keeps the sums over the emission sources as pandas made them before 3fa28a2d (a
+    DataFrame's .sum(axis=1), skipna): Jinzhu chose this on 2026-12-09 (PR #256 review) over letting a NaN source zero
+    the whole cell. The sub-terms of the ag-management effects are summed by sum_parts, NaN kept, as before."""
+    arrays = list(sources.values())
+    total = np.where(np.isnan(arrays[0]), 0, arrays[0]).astype(arrays[0].dtype)
+    for arr in arrays[1:]:
+        total += np.where(np.isnan(arr), 0, arr).astype(arr.dtype)
     return total
 
 
@@ -115,18 +126,9 @@ def side_of_parts(parts: dict, subterms: dict, side: str) -> np.ndarray:
     return total
 
 
-def get_ghg_crop(data:Data, lu, lm, aggregate):
-    """Return crop GHG emissions <unit: t/cell>  of `lu`+`lm` in `yr_idx` 
-    as (np array|pd.DataFrame) depending on aggregate (True|False).
-
-    Args:
-        data (object/module): Data object or module. Assumes fields like in `luto.data`.
-        lu (str): Land use (e.g. 'Winter cereals' or 'Beef - natural land').
-        lm (str): Land management (e.g. 'dry', 'irr').
-        aggregate (bool): True -> return GHG emission as np.array, False -> return GHG emission as pd.DataFrame.
-
-    Returns
-        np.array or pd.DataFrame: Crop GHG emissions <unit: t/cell>  of `lu`+`lm` in `yr_idx`.
+def get_ghg_crop(data:Data, lu, lm) -> dict[str, np.ndarray]:
+    """Crop GHG emissions <unit: t/cell> of `lu`+`lm`, by source: {source: (cell,) float32}; {} where the (lm, lu)
+    combination does not occur (e.g. dryland Rice).
 
     Crop GHG emissions include (under settings.USE_GHG_SCOPE_1 only the scope-1 fields, see below):
         - 'CO2E_KG_HA_CHEM_APPL'
@@ -140,73 +142,46 @@ def get_ghg_crop(data:Data, lu, lm, aggregate):
         - 'CO2E_KG_HA_SOWING'
         - 'CO2E_KG_HA_RESIDUES', 'CO2E_KG_HA_BURNING', 'CO2E_KG_HA_RICE_CH4' (2020-21 table only; scope 1 with
           settings.CROP_GHG_INVENTORY_FIELDS)
+    and, on a cereal land use, the sheep grazing its stubble (`get_ghg_stubble`).
     """
-    
-    # Process GHG_crop only if the land-use (lu) and land management (lm) combination exists (e.g., dryland Pears/Rice do not occur)
-    if ('CO2E_KG_HA_CHEM_APPL', lm, lu) in data.AGGHG_CROPS.indexes['column']:
+    if ('CO2E_KG_HA_CHEM_APPL', lm, lu) not in data.AGGHG_CROPS.indexes['column']:
+        return {}
 
-        # Get the data column {ghg_rs: r -> each pixel,  s -> each GHG source}: the (lm, lu) sources, over (field, cell)
-        ghg_fs = data.AGGHG_CROPS.sel(lm=lm, lu=lu)
-        if settings.USE_GHG_SCOPE_1:
-            # the scope-1 crop fields: CROP_GHG_SCOPE_1, and with CROP_GHG_INVENTORY_FIELDS also crop residue N2O, field burning and rice CH4
-            scope_1_fields = settings.CROP_GHG_SCOPE_1 + (settings.CROP_GHG_INVENTORY_FIELD_NAMES if settings.CROP_GHG_INVENTORY_FIELDS else [])
-            ghg_fs = ghg_fs.isel(field=np.isin(ghg_fs['field'].values, scope_1_fields))
-        ghg_rs = ghg_fs.to_pandas().T.copy()                            # DataFrame (cell, source), its own copy (scaled in place below)
+    ghg_fs = data.AGGHG_CROPS.sel(lm=lm, lu=lu)                                     # (field, cell), kg CO2e/ha
+    if settings.USE_GHG_SCOPE_1:
+        # the scope-1 crop fields: CROP_GHG_SCOPE_1, and with CROP_GHG_INVENTORY_FIELDS also crop residue N2O, field burning and rice CH4
+        scope_1_fields = settings.CROP_GHG_SCOPE_1 + (settings.CROP_GHG_INVENTORY_FIELD_NAMES if settings.CROP_GHG_INVENTORY_FIELDS else [])
+        ghg_fs = ghg_fs.isel(field=np.isin(ghg_fs['field'].values, scope_1_fields))
 
-        # Convert kg CO2e per ha to tonnes. 
-        ghg_rs /= 1000
-
-        # Convert tonnes CO2 per ha to tonnes CO2 per cell including resfactor
-        ghg_rs *= data.REAL_AREA.values[:, np.newaxis]
-
-        # Convert to MultiIndex with levels [source, lm, lu]
-        ghg_rs.columns = pd.MultiIndex.from_tuples([[col, lm, lu] for col in ghg_rs.columns])
-
-        # Reset the dataframe index
-        ghg_rs.reset_index(drop=True, inplace=True)
-
-        # Sheep grazing the stubble of a cereal land use
-        if lu in data.LU_STUBBLE:
-            ghg_rs = pd.concat([ghg_rs, get_ghg_stubble(data, lu, lm)], axis=1)
-
-        # Return greenhouse gas emissions by individual source or summed over all sources (default)
-        return ghg_rs if aggregate == False else ghg_rs.sum(axis=1).values
+    ghg_by_source = {
+        field: kg_ha / 1000 * data.REAL_AREA.values                                 # t CO2e/cell
+        for field, kg_ha in zip(ghg_fs['field'].values.tolist(), ghg_fs.values)
+    }
+    if lu in data.LU_STUBBLE:
+        ghg_by_source |= get_ghg_stubble(data, lu, lm)
+    return ghg_by_source
 
 
-def get_ghg_stubble(data:Data, lu, lm) -> pd.DataFrame:
+def get_ghg_stubble(data:Data, lu, lm) -> dict[str, np.ndarray]:
     """Return the emissions <unit: t/cell> of the sheep grazing the stubble of cereal land use `lu`, by source: the
     sheep per-head factors (AGGHG_LVSTK; the scope-1 fields when settings.USE_GHG_SCOPE_1) at the stubble stocking
-    rate. Sources are named 'STUBBLE_SHEEP_<field>'. Provisional: the cell's sheep factors, pending the emission
-    factor rebuild."""
+    rate, {source: (cell,) float32}. Sources are named 'STUBBLE_SHEEP_<field>'. Provisional: the cell's sheep
+    factors, pending the emission factor rebuild."""
     agghg = data.AGGHG_LVSTK
     sources = [src for animal, src in agghg.indexes['column']
                if animal == 'SHEEP' and (not settings.USE_GHG_SCOPE_1 or src in settings.LVSTK_GHG_SCOPE_1)]
-    ghg_raw = np.stack([agghg.sel(animal='SHEEP', field=src).values for src in sources], axis=1)   # (cell, source)
     head_cell = get_stubble_yield_pot(data, lu, lm) * data.REAL_AREA.values
-    ghg_rs = pd.DataFrame(
-        np.nan_to_num(ghg_raw / 1000 * head_cell[:, np.newaxis]),   # no sheep data: no stubble sheep
-        columns=pd.MultiIndex.from_tuples([(f'STUBBLE_SHEEP_{src}', lm, lu) for src in sources]),
-    )
-    return ghg_rs
+    return {
+        f'STUBBLE_SHEEP_{src}': np.nan_to_num(agghg.sel(animal='SHEEP', field=src).values / 1000 * head_cell).astype(np.float32)   # no sheep data: no stubble sheep
+        for src in sources
+    }
 
 
+def get_ghg_lvstk(data:Data, lu, lm, yr_idx) -> dict[str, np.ndarray]:
+    """Livestock GHG emissions <unit: t/cell> of `lu`+`lm` in `yr_idx` (years after YR_CAL_BASE), by source:
+    {source: (cell,) float32}.
 
-def get_ghg_lvstk( data:Data    # Data object.
-                 , lu           # Land use.
-                 , lm           # Land management.
-                 , yr_idx       # Number of years post base-year ('YR_CAL_BASE').
-                 , aggregate):  # GHG calculated as a total (for the solver) or by individual source (for writing outputs)
-    """Return livestock GHG emissions <unit: t/cell>  of `lu`+`lm` in `yr_idx`
-            as (np array|pd.DataFrame) depending on aggregate (True|False).
-
-    `data`: data object/module -- assumes fields like in `luto.data`.
-    `lu`: land use (e.g. 'Winter cereals' or 'Beef - natural land').
-    `lm`: land management (e.g. 'dry', 'irr').
-    `yr_idx`: number of years from base year, counting from zero.
-    `aggregate`: True -> return GHG emission as np.array 
-                 False -> return GHG emission as pd.DataFrame.
-    
-    Livestock GHG emissions include:    
+    Livestock GHG emissions include (kg CO2e per head, at the land use's stocking rate):
                   'CO2E_KG_HEAD_DUNG_URINE',
                   'CO2E_KG_HEAD_ELEC',
                   'CO2E_KG_HEAD_ENTERIC',
@@ -215,147 +190,71 @@ def get_ghg_lvstk( data:Data    # Data object.
                   'CO2E_KG_HEAD_IND_LEACH_RUNOFF',
                   'CO2E_KG_HEAD_MANURE_MGT',
                   'CO2E_KG_HEAD_SEED',
+    and, irrigated, the pasture irrigation emissions (kg CO2e per ha; the scope-1 filter of the crop fields,
+    settings.CROP_GHG_SCOPE_1).
     """
-    
     lvstype, vegtype = lvs_veg_types(lu)
+    head_ha = get_yield_pot(data, lvstype, vegtype, lm, yr_idx)                    # livestock head per ha
 
-    # Get the yield potential, i.e. the total number of livestock head per hectare.
-    yield_pot = get_yield_pot(data, lvstype, vegtype, lm, yr_idx)
-    agghg_lvstk = data.AGGHG_LVSTK
-
-    # Get GHG emissions by source in kg CO2e per head of livestock.  settings.LVSTK_GHG_SCOPE_1
-    # Note: ghg_rs (r -> each cell, s -> each GHG source)
-    ghg_fs = agghg_lvstk.sel(animal=lvstype)                            # the animal's sources, over (field, cell)
+    ghg_fs = data.AGGHG_LVSTK.sel(animal=lvstype)                                   # (field, cell), kg CO2e/head
     if settings.USE_GHG_SCOPE_1:
         ghg_fs = ghg_fs.isel(field=np.isin(ghg_fs['field'].values, settings.LVSTK_GHG_SCOPE_1))
-    ghg_raw = ghg_fs.to_pandas().T                                      # DataFrame (cell, source)
-
-    # Get the names for each GHG source
-    ghg_name_s = [ i for i in ghg_raw.columns ]
-
-    # Calculate the GHG emissions (kgCO2/head * head/ha = kgCO/ha)
-    ghg_rs = ghg_raw * yield_pot[:,np.newaxis]
-
-
-    # Add pasture irrigation emissions (per ha; the scope-1 filter of the crop fields, settings.CROP_GHG_SCOPE_1).
+    kg_ha_by_source = {
+        field: kg_head * head_ha
+        for field, kg_head in zip(ghg_fs['field'].values.tolist(), ghg_fs.values)
+    }
     if lm == 'irr':
-        ghg_lvstk_irr = data.AGGHG_IRRPAST
-        ghg_lvstk_irr_cols = [i for i in ghg_lvstk_irr.data_vars if 'CO2E' in i and (not settings.USE_GHG_SCOPE_1 or i in settings.CROP_GHG_SCOPE_1)]
+        kg_ha_by_source |= {
+            field: data.AGGHG_IRRPAST[field].values
+            for field in data.AGGHG_IRRPAST.data_vars
+            if 'CO2E' in field and (not settings.USE_GHG_SCOPE_1 or field in settings.CROP_GHG_SCOPE_1)
+        }
 
-        ghg_rs = pd.concat([ghg_rs, ghg_lvstk_irr[ghg_lvstk_irr_cols].to_dataframe()], axis = 1)
-        ghg_name_s += ghg_lvstk_irr_cols
-        
-
-    # Convert to tonnes of CO2e per ha. 
-    ghg_rs = ghg_rs / 1000
-
-    # Convert to tonnes CO2e per cell including resfactor
-    ghg_rs *= data.REAL_AREA.values[:, np.newaxis]
-
-    # Convert to MultiIndex with levels [source, lm, lu]
-    ghg_rs = pd.DataFrame(ghg_rs)
-    ghg_rs.columns = pd.MultiIndex.from_tuples( [(ghg, lm, lu) for ghg in ghg_name_s ])
-
-    # Reset dataframe index
-    ghg_rs.reset_index(drop = True, inplace = True)
-    
-    # Return the full dataframe if Aggregate == False otherwise return the sum over all GHG sources
-    return ghg_rs if aggregate == False else ghg_rs.sum(axis = 1).values
-       
+    return {
+        source: (kg_ha / 1000 * data.REAL_AREA.values).astype(np.float32)          # t CO2e/cell
+        for source, kg_ha in kg_ha_by_source.items()
+    }
 
 
-def get_ghg(data:Data, lu, lm, yr_idx, aggregate):
-    """Return GHG emissions [tCO2e/cell] of `lu`+`lm` in `yr_idx` 
-    as (np array|pd.DataFrame) depending on aggregate (True|False).
-
-    Args:
-        data (object/module): Data object or module. Assumes fields like in `luto.data`.
-        lu (str): Land use (e.g. 'Winter cereals').
-        lm (str): Land management (e.g. 'dry', 'irr').
-        yr_idx (int): Number of years from base year, counting from zero.
-        aggregate (bool): True -> return GHG emission as np.array, False -> return GHG emission as pd.DataFrame.
-
-    Returns
-        np.array or pd.DataFrame: GHG emissions [tCO2e/cell] of `lu`+`lm` in `yr_idx`.
+def get_ghg(data:Data, lu, lm, yr_idx) -> dict[str, np.ndarray]:
+    """GHG emissions <unit: t/cell> of `lu`+`lm` in `yr_idx`, by source: {source: (cell,) float32}.
 
     Raises:
-        KeyError: If land use `lu` is not found in `data.LANDUSES`.
+        KeyError: If land use `lu` is not found in `data.AGRICULTURAL_LANDUSES`.
     """
-
-    # If it is a crop, it is known how to get GHG emissions.
     if lu in data.LU_CROPS:
-        return get_ghg_crop(data, lu, lm, aggregate)
+        return get_ghg_crop(data, lu, lm)
     elif lu in data.LU_LVSTK:
-        return get_ghg_lvstk(data, lu, lm, yr_idx, aggregate)
+        return get_ghg_lvstk(data, lu, lm, yr_idx)
     elif lu in data.AGRICULTURAL_LANDUSES:
-        if aggregate:
-            return np.zeros(data.NCELLS, dtype=np.float32)
-        else:
-            return pd.DataFrame({('CO2E_KG_HA_CHEM_APPL', lm, lu): np.zeros(data.NCELLS, dtype=np.float32)})
+        # no emissions (unallocated land): one zero source, so the by-source output still lists the land use
+        return {'CO2E_KG_HA_CHEM_APPL': np.zeros(data.NCELLS, dtype=np.float32)}
     else:
-        raise KeyError(f"Land use '{lu}' not found in data.LANDUSES")
+        raise KeyError(f"Land use '{lu}' not found in data.AGRICULTURAL_LANDUSES")
 
 
-
-def get_ghg_matrix(data:Data, lm, yr_idx, aggregate):
-    """
-    Return g_rj matrix <unit: t/cell> per lu under `lm` in `yr_idx`.
-
-    Parameters
-    - data: The data object containing the necessary information.
-    - lm: The land use model.
-    - yr_idx: The index of the year.
-    - aggregate: A boolean indicating whether to aggregate the results or not.
-
-    Returns
-    - If `aggregate` is True, returns a numpy array of shape (NCELLS, len(data.AGRICULTURAL_LANDUSES)).
-    - If `aggregate` is False, returns a pandas DataFrame with columns corresponding to each agricultural land use.
-
-    """
-    if aggregate == True: 
-        g_rj = np.zeros((data.NCELLS, len(data.AGRICULTURAL_LANDUSES)), dtype=np.float32)
-        for j, lu in enumerate(data.AGRICULTURAL_LANDUSES):
-            g_rj[:, j] = get_ghg(data, lu, lm, yr_idx, aggregate)
-            
-        # Make sure all NaNs are replaced by zeroes.
-        g_rj = np.nan_to_num(g_rj)
-    
-        return g_rj
-    
-    elif aggregate == False:     
-        return pd.concat([get_ghg(data, lu, lm, yr_idx, aggregate) 
-                          for lu in data.AGRICULTURAL_LANDUSES],axis=1)
-        
-
-
-@lru_cache(maxsize=1)
+@tools.cache_last_call
 def get_ghg_matrices(data:Data, yr_idx, aggregate=True):
+    """GHG emissions <unit: t/cell> of every (lm, lu) in `yr_idx`.
+
+    aggregate=True: summed over the sources, g_mrj (lm, cell, lu) float32 (what the solver reads; NaN -> 0).
+    aggregate=False: by source, {(source, lm, lu): (cell,) float32}, the sources named TCO2E_<field> (write_ghg).
     """
-    Return g_mrj matrix <unit: t/cell> as 3D Numpy array.
-    
-    Parameters
-        data (object): The data object containing the necessary information.
-        yr_idx (int): The index of the year.
-        aggregate (bool, optional): Whether to aggregate the results. Defaults to True.
-    
-    Returns
-        numpy.ndarray or pandas.DataFrame: The GHG emissions matrix as a 3D Numpy array if aggregate is True,
-        or as a pandas DataFrame if aggregate is False.
-    """
-    
-    if aggregate == True:  
-        return np.stack(
-            tuple(
-                get_ghg_matrix(data, lm, yr_idx, aggregate)
-                for lm in data.LANDMANS
-            )
-        )
-    elif aggregate == False:
-        ghg_df = pd.concat([get_ghg_matrix(data, lu, yr_idx, aggregate) for lu in data.LANDMANS], axis=1).replace('CO2E_KG_HA','TCO2E')
-        column_rename = [(i[0].replace('CO2E_KG_HA','TCO2E'),i[1],i[2]) for i in ghg_df.columns]
-        column_rename = [(i[0].replace('CO2E_KG_HEAD','TCO2E'),i[1],i[2]) for i in column_rename]
-        ghg_df.columns = pd.MultiIndex.from_tuples(column_rename)
-        return ghg_df
+    if aggregate:
+        g_mrj = np.zeros((data.NLMS, data.NCELLS, data.N_AG_LUS), dtype=np.float32)
+        for m, lm in enumerate(data.LANDMANS):
+            for j, lu in enumerate(data.AGRICULTURAL_LANDUSES):
+                ghg_by_source = get_ghg(data, lu, lm, yr_idx)
+                if ghg_by_source:                                                   # {} where the (lm, lu) does not occur: stays 0
+                    g_mrj[m, :, j] = sum_sources(ghg_by_source)
+        return np.nan_to_num(g_mrj, copy=False)
+
+    return {
+        (source.replace('CO2E_KG_HA', 'TCO2E').replace('CO2E_KG_HEAD', 'TCO2E'), lm, lu): ghg_r
+        for lm in data.LANDMANS
+        for lu in data.AGRICULTURAL_LANDUSES
+        for source, ghg_r in get_ghg(data, lu, lm, yr_idx).items()
+    }
 
 
 def get_irrpast_energy_ghg_matrices(data: Data) -> np.ndarray:
@@ -364,10 +263,11 @@ def get_irrpast_energy_ghg_matrices(data: Data) -> np.ndarray:
     filter (`get_ghg_lvstk`); with it they are reported, on no constraint row (subterm_row(ENERGY))."""
     g_mrj = np.zeros((data.NLMS, data.NCELLS, data.N_AG_LUS), dtype=np.float32)
     energy_cols = [c for c in data.AGGHG_IRRPAST.data_vars if 'CO2E' in c and c not in settings.CROP_GHG_SCOPE_1]
+    energy_r = sum_sources({field: data.AGGHG_IRRPAST[field].values for field in energy_cols}) / 1000 * data.REAL_AREA.values
     m = data.LANDMANS.index('irr')
     for j, lu in enumerate(data.AGRICULTURAL_LANDUSES):
         if lu in data.LU_LVSTK:
-            g_mrj[m, :, j] = (data.AGGHG_IRRPAST[energy_cols].to_dataframe()[energy_cols].sum(axis=1).to_numpy() / 1000 * data.REAL_AREA.values).astype(np.float32)
+            g_mrj[m, :, j] = energy_r
     return g_mrj
 
 
@@ -376,7 +276,7 @@ def get_stubble_ghg_matrices(data: Data) -> np.ndarray:
     g_mrj = np.zeros((data.NLMS, data.NCELLS, data.N_AG_LUS), dtype=np.float32)
     for lu in data.LU_STUBBLE:
         for m, lm in enumerate(data.LANDMANS):
-            g_mrj[m, :, data.DESC2AGLU[lu]] = get_ghg_stubble(data, lu, lm).sum(axis=1).to_numpy()
+            g_mrj[m, :, data.DESC2AGLU[lu]] = sum_sources(get_ghg_stubble(data, lu, lm))
     return g_mrj
 
 
@@ -807,7 +707,7 @@ def get_beef_hir_effect_g_mrj(data: Data, yr_idx, separate=False):
     # GHG abatement from livestock density reduction
     for lm_idx, lm in enumerate(data.LANDMANS):
         for j_idx, lu in enumerate(land_uses):
-            destocking[lm_idx, :, j_idx] -= get_ghg_lvstk(data, lu, lm, yr_idx, True) * settings.HIR_PRODUCTIVITY_CONTRIBUTION
+            destocking[lm_idx, :, j_idx] -= sum_sources(get_ghg_lvstk(data, lu, lm, yr_idx)) * settings.HIR_PRODUCTIVITY_CONTRIBUTION
 
     parts = {'Regrowth carbon': regrowth, 'Destocking livestock emissions': destocking}
     return parts if separate else sum_parts(parts)
@@ -839,7 +739,7 @@ def get_sheep_hir_effect_g_mrj(data: Data, yr_idx, separate=False):
     # GHG abatement from livestock density reduction
     for lm_idx, lm in enumerate(data.LANDMANS):
         for j_idx, lu in enumerate(land_uses):
-            destocking[lm_idx, :, j_idx] -= get_ghg_lvstk(data, lu, lm, yr_idx, True) * settings.HIR_PRODUCTIVITY_CONTRIBUTION
+            destocking[lm_idx, :, j_idx] -= sum_sources(get_ghg_lvstk(data, lu, lm, yr_idx)) * settings.HIR_PRODUCTIVITY_CONTRIBUTION
 
 
     parts = {'Regrowth carbon': regrowth, 'Destocking livestock emissions': destocking}

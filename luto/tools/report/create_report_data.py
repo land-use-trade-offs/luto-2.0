@@ -28,7 +28,7 @@ from luto import settings
 from joblib import Parallel, delayed
 
 from luto.economics.off_land_commodity import get_demand_xr
-from luto.tools.report.data_tools import get_all_files
+from luto.tools.report.data_tools import get_all_files, safe_key
 from luto.tools.write_input import copy_input_cache
 from luto.tools.report.data_tools.parameters import (
     AG_LANDUSE,
@@ -290,85 +290,34 @@ def add_bio_target_lines(out_dict: dict, bio_df: pd.DataFrame) -> dict:
     return out_dict
 
 
-def _paged_species_order(bio_paths: pd.DataFrame, chunks_base: str) -> list | None:
-    """Species order for a paged metric, read from the manifest that cuts the map pages.
+def write_item_charts(charts: dict, family: str, save_dir: str) -> None:
+    """The charts of a family of items (GBF3 NVIS groups, GBF4 SNES species / ECNES communities, GBF8 species), one JS
+    per item (Jinzhu, 2026-12-08: no pages), beside the item's map JS of the same name (safe_key):
 
-    `create_report_layers.get_map2json_paged` derives each map page's [start, end] from
-    `manifest.json` in the *earliest* year's chunks dir, and the Vue builds its chart
-    filenames from those same bounds. So the chart pages have to be cut on this list.
+      <save_dir>/<family>/<safe item>.js  window["BIO_<family>__<safe item>"] = {chart: {region_level: {region: data}}}
+      <save_dir>/<family>/index.js        window["BIO_<family>__index"] = {items: {item: safe item}}
 
-    Deriving the order from the score CSVs instead does not work: the CSVs drop rows whose
-    area-weighted score is zero, while the manifest keeps every species that was batched.
-    Any species in one but not the other shifts every later page boundary, and the Vue then
-    requests a chart page file that was never written.
-
-    Returns None when no manifest is found, so callers can fall back to the CSV-derived
-    order (which is still correct whenever the two sets happen to coincide).
-    """
-    if bio_paths.empty:
-        return None
-    for _, row in bio_paths.sort_values('Year').iterrows():
-        out_dir = Path(row['path']).parent
-        manifest_path = Path(out_dir) / f"{chunks_base}_{row['Year']}_chunks" / 'manifest.json'
-        if not Path(manifest_path).is_file():
-            continue
-        with open(manifest_path) as f:
-            manifest = json.load(f)
-        return [sp for key in sorted(manifest, key=int) for sp in manifest[key]]
-    return None
-
-
-def _write_paged_chart_js(
-    out_dict: dict,
-    filename_prefix: str,
-    save_dir: str,
-    page_size: int = 100,
-    species_order: list | None = None,
-) -> None:
-    """Write out_dict split by species into page-sized JS files.
-
-    out_dict must have structure: {region_level: {region: {species: <any>}}}
-    Writes {filename_prefix}_{start}_{end}.js for each page of species.
-    The Vue loads only the current page and aliases window[filename_prefix] to it.
-
-    species_order: if provided, use this sorted list to define page boundaries so
-    all chart files for the same metric share identical {start}_{end} ranges with
-    the map-layer index (which uses the full species universe).  If None, the order
-    is derived from out_dict itself.
-    """
-    if species_order is not None:
-        all_species = list(species_order)
-    else:
-        all_species = sorted({
-            sp
-            for rl_data in out_dict.values()
-            for r_data in rl_data.values()
-            for sp in r_data
-        })
-    for page_start in range(0, max(len(all_species), 1), page_size):
-        page_sp = all_species[page_start:page_start + page_size]
-        if not page_sp:
-            break
-        page_end = page_start + len(page_sp)
-        page_dict = {}
-        for rl, rl_data in out_dict.items():
-            page_dict[rl] = {}
-            for region, r_data in rl_data.items():
-                sliced = {sp: r_data[sp] for sp in page_sp if sp in r_data}
-                if sliced:
-                    page_dict[rl][region] = sliced
-        fname = f'{filename_prefix}_{page_start}_{page_end}'
-        with open(f'{save_dir}/{fname}.js', 'w') as f:
-            f.write(f'window["{fname}"] = ')
-            json.dump(page_dict, f, separators=(',', ':'))
+    charts: {chart ('overview_sum', 'Sum', 'Ag', 'Am', 'NonAg'): its out_dict {region_level: {region: {item: data}}}}.
+    The index lists every item with a chart, sorted."""
+    folder = Path(save_dir) / family
+    folder.mkdir(parents=True, exist_ok=True)
+    by_item: dict = {}
+    for chart, out_dict in charts.items():
+        for region_level, regions in out_dict.items():
+            for region, items in regions.items():
+                for item, data in items.items():
+                    by_item.setdefault(item, {}).setdefault(chart, {}).setdefault(region_level, {})[region] = data
+    if len({safe_key(item) for item in by_item}) != len(by_item):
+        raise ValueError(f'{family}: two items share a file name (safe_key)')
+    for item, item_charts in by_item.items():
+        var_name = f'BIO_{family}__{safe_key(item)}'
+        with open(folder / f'{safe_key(item)}.js', 'w') as f:
+            f.write(f'window["{var_name}"] = ')
+            json.dump(item_charts, f, separators=(',', ':'))
             f.write(';\n')
-    # Home.js loads the *_overview_sum flat file in one request; the Biodiversity view reads only
-    # the pages, so no other prefix gets a flat file (it was GBs of unread data).
-    if not filename_prefix.endswith('_overview_sum'):
-        return
-    with open(f'{save_dir}/{filename_prefix}.js', 'w') as f:
-        f.write(f'window["{filename_prefix}"] = ')
-        json.dump(out_dict, f, separators=(',', ':'))
+    with open(folder / 'index.js', 'w') as f:
+        f.write(f'window["BIO_{family}__index"] = ')
+        json.dump({'items': {item: safe_key(item) for item in sorted(by_item)}}, f, separators=(',', ':'))
         f.write(';\n')
 
 
@@ -424,22 +373,26 @@ def save_report_data(raw_data_dir:str):
 
 
 def process_area_data(files, SAVE_DIR):
-    """Process and save area change data (Section 1)."""
+    """Process and save area change data (Section 1). A row of 1 ha or less is not shown: a display cut (the area
+    writers applied it before 2026-12-07; the CSVs hold every non-zero row)."""
     area_dvar_paths = files.query('category == "area"').reset_index(drop=True)
 
     ag_dvar_dfs = area_dvar_paths.query('base_name == "area_agricultural_landuse"').reset_index(drop=True)
     ag_dvar_area = pd.concat([pd.read_csv(path) for path in ag_dvar_dfs['path']], ignore_index=True)
+    ag_dvar_area = ag_dvar_area[ag_dvar_area['Area (ha)'].abs() > 1]
     ag_dvar_area['Source'] = 'Agricultural Land-use'
     ag_dvar_area['Area (ha)'] = ag_dvar_area['Area (ha)'].round(2)
 
     non_ag_dvar_dfs = area_dvar_paths.query('base_name == "area_non_agricultural_landuse"').reset_index(drop=True)
     non_ag_dvar_area = _read_concat(non_ag_dvar_dfs['path'])
+    non_ag_dvar_area = non_ag_dvar_area[non_ag_dvar_area['Area (ha)'].abs() > 1]
     non_ag_dvar_area['Land-use'] = non_ag_dvar_area['Land-use'].replace(RENAME_NON_AG).infer_objects(copy=False)
     non_ag_dvar_area['Source'] = 'Non-Agricultural Land-use'
     non_ag_dvar_area['Area (ha)'] = non_ag_dvar_area['Area (ha)'].round(2)
 
     am_dvar_dfs = area_dvar_paths.query('base_name == "area_agricultural_management"').reset_index(drop=True)
     am_dvar_area = _read_concat(am_dvar_dfs['path'])
+    am_dvar_area = am_dvar_area[am_dvar_area['Area (ha)'].abs() > 1]
     am_dvar_area = am_dvar_area.replace(RENAME_AM_NON_AG).infer_objects(copy=False)
     am_dvar_area['Source'] = 'Agricultural Management'
     am_dvar_area['Area (ha)'] = am_dvar_area['Area (ha)'].round(2)
@@ -2457,76 +2410,6 @@ def process_water_data(files, SAVE_DIR):
 def process_transition_data(files, SAVE_DIR):
 
     
-    # --------------------- Transition Area start-end --------------------
-    # JSON structure: region → from_water → to_water → {x_categories, y_categories, data, max_val}
-    # x_categories (To-LU):   ag LUs + non-ag LUs + ALL  (all possible destinations)
-    # y_categories (From-LU): ag LUs + ALL only           (land can only transition FROM ag)
-    # Single start→end snapshot covering ag2ag + ag2non_ag; lives in the last year output dir.
-
-    start_end_file = files.query('base_name == "transition_matrix_start_end"').iloc[0]
-
-    trans_start_end_df = (
-        pd.read_csv(start_end_file['path'])
-        .replace(RENAME_AM_NON_AG)
-        .infer_objects(copy=False)
-        .round({'Area (ha)': 2})
-    )
-
-    # x-axis (To-LU): ag first, non-ag last, ALL at end — all possible destinations
-    non_ag_names = set(RENAME_NON_AG.values())
-    se_lus_set = (
-        set(trans_start_end_df.loc[trans_start_end_df['From-land-use'] != 'ALL', 'From-land-use'].unique())
-        | set(trans_start_end_df.loc[trans_start_end_df['To-land-use'] != 'ALL', 'To-land-use'].unique())
-    )
-    se_x_lus_orig = sorted(se_lus_set - non_ag_names) + sorted(se_lus_set & non_ag_names) + ['ALL']
-    se_x_lus = se_x_lus_orig[:-1] + ['ALL']  # wrapped labels for JSON; ALL kept as-is
-    se_y_lus = sorted(se_lus_set - non_ag_names) + ['ALL']
-
-    se_out_dict = {}
-    for (region, from_water, to_water), grp in trans_start_end_df.groupby(
-        ['region', 'From-water-supply', 'To-water-supply']
-    ):
-        pivot = (
-            grp
-            .pivot_table(
-                index='From-land-use',
-                columns='To-land-use',
-                values='Area (ha)',
-                aggfunc='sum',
-                fill_value=0,
-            )
-        )
-        x_lu_to_idx = {lu: i for i, lu in enumerate(se_x_lus_orig)}
-        y_lu_to_idx = {lu: i for i, lu in enumerate(se_y_lus)}
-        x_all_idx, y_all_idx = len(se_x_lus) - 1, len(se_y_lus) - 1
-        points, max_val = [], 0.0
-        for (from_lu, to_lu), val in pivot.stack().items():
-            xi, yi = x_lu_to_idx.get(to_lu), y_lu_to_idx.get(from_lu)
-            if xi is None or yi is None or val <= 0:
-                continue
-            val = round(float(val), 2)
-            if xi == x_all_idx or yi == y_all_idx:
-                points.append({'x': xi, 'y': yi, 'value': val, 'color': '#f8f8f8'})
-            elif from_lu == to_lu:
-                points.append({'x': xi, 'y': yi, 'value': val, 'color': '#cccccc'})
-            else:
-                points.append([xi, yi, val])
-                if val > max_val:
-                    max_val = val
-
-        se_out_dict.setdefault(region, {}).setdefault(from_water, {})[to_water] = {
-            'x_categories': se_x_lus,
-            'y_categories': se_y_lus,
-            'data': points,
-            'max_val': round(max_val, 2),
-        }
-
-    filename = 'Transition_start_end_area'
-    with open(f'{SAVE_DIR}/{filename}.js', 'w') as f:
-        f.write(f'window["{filename}"] = ')
-        json.dump(se_out_dict, f, separators=(',', ':'))
-        f.write(';\n')
-
     # --------------------- Transition Area year-by-years (ag2ag) --------------------
     # JSON structure: region → from_water → to_water → year → {x_categories, y_categories, data, max_val}
     # Mirrors the map layer hierarchy (From-water-supply → To-water-supply → … → year).
@@ -2543,6 +2426,7 @@ def process_transition_data(files, SAVE_DIR):
 
     trans_area_df = (
         _read_concat(trans_area_files['path'])
+        .query('abs(`Transition Area (ha)`) > 1', engine='python')     # display cut: rows of 1 ha or less not shown (the writer applied it before 2026-12-08)
         .replace(RENAME_AM_NON_AG)
         .infer_objects(copy=False)
         .round({'Transition Area (ha)': 2})
@@ -2627,6 +2511,7 @@ def process_transition_data(files, SAVE_DIR):
 
     trans_area_ag2nonag_df = (
         _read_concat(trans_area_ag2nonag_files['path'])
+        .query('abs(`Transition Area (ha)`) > 1', engine='python')     # display cut: rows of 1 ha or less not shown (the writer applied it before 2026-12-08)
         .replace(RENAME_AM_NON_AG)
         .infer_objects(copy=False)
         .round({'Transition Area (ha)': 2})
@@ -2705,6 +2590,7 @@ def process_transition_data(files, SAVE_DIR):
     if not trans_cost_ag2ag_files.empty:
         trans_cost_ag2ag_df = (
             _read_concat(trans_cost_ag2ag_files['path'])
+            .query('abs(`Cost ($)`) > 1', engine='python')     # display cut: rows of $1 or less not shown (the writer cut them before 2026-12-08)
             .replace(RENAME_AM_NON_AG)
             .infer_objects(copy=False)
             .round({'Cost ($)': 2})
@@ -2769,6 +2655,7 @@ def process_transition_data(files, SAVE_DIR):
     if not trans_cost_ag2nonag_files.empty:
         trans_cost_ag2nonag_df = (
             _read_concat(trans_cost_ag2nonag_files['path'])
+            .query('abs(`Cost ($)`) > 1', engine='python')     # display cut: rows of $1 or less not shown (the writer cut them before 2026-12-08)
             .replace(RENAME_AM_NON_AG)
             .infer_objects(copy=False)
             .round({'Cost ($)': 2})
@@ -2850,7 +2737,10 @@ def process_biodiversity_data(files, SAVE_DIR):
     '''.strip().replace('\n','')
     
     bio_paths = files.query(filter_str).reset_index(drop=True)
+    # display cut: scores of 1 ha or less not shown (the writer cut them before 2026-12-08); a 0 row is the
+    # placeholder the writer adds for a backend without a row of a Type (the base year)
     bio_df = _read_concat(bio_paths['path'])\
+        .query('abs(`Area Weighted Score (ha)`) > 1 or `Area Weighted Score (ha)` == 0', engine='python')\
         .replace(RENAME_AM_NON_AG)\
         .infer_objects(copy=False)\
         .rename(columns={'Contribution Relative to Base Year Level (%)': 'Value (%)'})\
@@ -3002,7 +2892,10 @@ def process_biodiversity_data(files, SAVE_DIR):
         
         bio_paths = files.query(filter_str).reset_index(drop=True)
         bio_df = pd.concat([pd.read_csv(path) for path in bio_paths['path']])
-        bio_df = bio_df.replace(RENAME_AM_NON_AG)\
+        # display cut: scores of 1 ha or less not shown (the writer cut them before 2026-12-08); a 0 row is the
+        # placeholder the writer adds for an empty part (the base year)
+        bio_df = bio_df.query('abs(`Area Weighted Score (ha)`) > 1 or `Area Weighted Score (ha)` == 0', engine='python')\
+            .replace(RENAME_AM_NON_AG)\
             .infer_objects(copy=False)\
             .rename(columns={'Contribution Relative to Pre-1750 Level (%)': 'Value (%)'})\
             .round({'Value (%)': 2})
@@ -3192,8 +3085,7 @@ def process_biodiversity_data(files, SAVE_DIR):
         # Drop the per-species 'ALL' aggregate (it's re-aggregated explicitly in sum charts).
         # Keep AUSTRALIA rows so the AUSTRALIA region selection shows data in the report.
         bio_df = bio_df.query('species != "ALL"')
-        _nvis_species_order = (_paged_species_order(bio_paths, 'xr_biodiversity_GBF3_NVIS_ag')
-                               or sorted(bio_df['species'].unique().tolist()))
+        item_charts = {}                                                   # chart -> out_dict, written one JS per item
 
         # ---------------- (GBF3-NVIS) Ranking  ----------------
         bio_rank_total = bio_df.query('Water_supply != "ALL" and Landuse != "ALL" and `Agricultural Management` != "ALL" and region != "AUSTRALIA"')\
@@ -3247,7 +3139,7 @@ def process_biodiversity_data(files, SAVE_DIR):
         out_dict = build_out_dict_bulk(df_wide_pct, df_wide_area, ['region_level', 'region', 'species'])
 
         write_bio_target_summary(df_region, bio_df, 'BIO_GBF3_NVIS_target_summary', SAVE_DIR)
-        _write_paged_chart_js(out_dict, 'BIO_GBF3_NVIS_overview_sum', SAVE_DIR, species_order=_nvis_species_order)
+        item_charts['overview_sum'] = out_dict
 
         # --- BIO_GBF3_NVIS_Sum: per-species Type breakdown from pre-computed sum CSV ---
         sum_bio_paths = files.query(
@@ -3277,7 +3169,7 @@ def process_biodiversity_data(files, SAVE_DIR):
 
             out_dict_sum = build_out_dict_bulk(df_wide_sum_pct, df_wide_sum_area, ['region_level', 'region', 'species'])
             out_dict_sum = add_bio_target_lines(out_dict_sum, bio_df)
-            _write_paged_chart_js(out_dict_sum, 'BIO_GBF3_NVIS_Sum', SAVE_DIR, species_order=_nvis_species_order)
+            item_charts['Sum'] = out_dict_sum
 
 
         # ---------------- (GBF3-NVIS) - Ag  ----------------
@@ -3297,7 +3189,7 @@ def process_biodiversity_data(files, SAVE_DIR):
 
         out_dict = build_out_dict_bulk(df_wide_pct, df_wide_area, ['region_level', 'region', 'species', 'water'])
 
-        _write_paged_chart_js(out_dict, 'BIO_GBF3_NVIS_Ag', SAVE_DIR, species_order=_nvis_species_order)
+        item_charts['Ag'] = out_dict
 
         # ---------------- (GBF3-NVIS) - Am  ----------------
         bio_df_am = bio_df.query('Type == "Agricultural Management" and Landuse != "ALL" and `Agricultural Management` != "ALL"').copy()
@@ -3317,7 +3209,7 @@ def process_biodiversity_data(files, SAVE_DIR):
 
         out_dict = build_out_dict_bulk(df_wide_pct, df_wide_area, ['region_level', 'region', 'species', 'am', 'water'])
 
-        _write_paged_chart_js(out_dict, 'BIO_GBF3_NVIS_Am', SAVE_DIR, species_order=_nvis_species_order)
+        item_charts['Am'] = out_dict
 
         # ---------------- (GBF3-NVIS) - Non-Ag  ----------------
         _g3_nonag_src = bio_df.query('Water_supply != "ALL" and Landuse != "ALL" and `Agricultural Management` != "ALL"').query('Type == "Non-Agricultural Land-use"')
@@ -3336,7 +3228,8 @@ def process_biodiversity_data(files, SAVE_DIR):
 
         out_dict = build_out_dict_bulk(df_wide_pct, df_wide_area, ['region_level', 'region', 'species'])
 
-        _write_paged_chart_js(out_dict, 'BIO_GBF3_NVIS_NonAg', SAVE_DIR, species_order=_nvis_species_order)
+        item_charts['NonAg'] = out_dict
+        write_item_charts(item_charts, 'GBF3_NVIS', SAVE_DIR)
             
             
     # IBRA reporting branch disabled (GBF3 IBRA pipeline incomplete).
@@ -3368,8 +3261,7 @@ def process_biodiversity_data(files, SAVE_DIR):
         # species in the report dropdowns; sum charts re-aggregate explicitly.
         # Keep AUSTRALIA rows so the AUSTRALIA region selection shows data in the report.
         bio_df = bio_df.query('species != "ALL"')
-        _snes_species_order = (_paged_species_order(bio_paths, 'xr_biodiversity_GBF4_SNES_ag')
-                               or sorted(bio_df['species'].unique().tolist()))
+        item_charts = {}                                                   # chart -> out_dict, written one JS per item
         # ---------------- (GBF4 SNES) Ranking  ----------------
         bio_rank_total = bio_df.query('Water_supply != "ALL" and Landuse != "ALL" and `Agricultural Management` != "ALL" and region != "AUSTRALIA"')\
             .groupby(['Year', 'region_level', 'region'])\
@@ -3418,7 +3310,7 @@ def process_biodiversity_data(files, SAVE_DIR):
         out_dict = build_out_dict_bulk(df_wide_pct, df_wide_area, ['region_level', 'region', 'species'])
 
         write_bio_target_summary(df_region, bio_df, 'BIO_GBF4_SNES_target_summary', SAVE_DIR)
-        _write_paged_chart_js(out_dict, 'BIO_GBF4_SNES_overview_sum', SAVE_DIR, species_order=_snes_species_order)
+        item_charts['overview_sum'] = out_dict
 
         # --- BIO_GBF4_SNES_Sum: per-species Type breakdown from pre-computed sum CSV ---
         sum_bio_paths = files.query(
@@ -3448,7 +3340,7 @@ def process_biodiversity_data(files, SAVE_DIR):
 
             out_dict_sum = build_out_dict_bulk(df_wide_sum_pct, df_wide_sum_area, ['region_level', 'region', 'species'])
             out_dict_sum = add_bio_target_lines(out_dict_sum, bio_df)
-            _write_paged_chart_js(out_dict_sum, 'BIO_GBF4_SNES_Sum', SAVE_DIR, species_order=_snes_species_order)
+            item_charts['Sum'] = out_dict_sum
 
         # ---------------- (GBF4 SNES) Ag  ----------------
         bio_df_ag = bio_df.query('Type == "Agricultural Land-use" and Landuse != "ALL"').copy()
@@ -3467,7 +3359,7 @@ def process_biodiversity_data(files, SAVE_DIR):
 
         out_dict = build_out_dict_bulk(df_wide_pct, df_wide_area, ['region_level', 'region', 'species', 'water'])
 
-        _write_paged_chart_js(out_dict, 'BIO_GBF4_SNES_Ag', SAVE_DIR, species_order=_snes_species_order)
+        item_charts['Ag'] = out_dict
 
         # ---------------- (GBF4 SNES) Agricultural Management  ----------------
         bio_df_am = bio_df.query('Type == "Agricultural Management" and Landuse != "ALL" and `Agricultural Management` != "ALL"').copy()
@@ -3487,7 +3379,7 @@ def process_biodiversity_data(files, SAVE_DIR):
 
         out_dict = build_out_dict_bulk(df_wide_pct, df_wide_area, ['region_level', 'region', 'species', 'am', 'water'])
 
-        _write_paged_chart_js(out_dict, 'BIO_GBF4_SNES_Am', SAVE_DIR, species_order=_snes_species_order)
+        item_charts['Am'] = out_dict
 
         # ---------------- (GBF4 SNES) Non-ag  ----------------
         _g4s_nonag_src = bio_df.query('Water_supply != "ALL" and Landuse != "ALL" and `Agricultural Management` != "ALL"').query('Type == "Non-Agricultural Land-use"')
@@ -3506,7 +3398,8 @@ def process_biodiversity_data(files, SAVE_DIR):
 
         out_dict = build_out_dict_bulk(df_wide_pct, df_wide_area, ['region_level', 'region', 'species'])
 
-        _write_paged_chart_js(out_dict, 'BIO_GBF4_SNES_NonAg', SAVE_DIR, species_order=_snes_species_order)
+        item_charts['NonAg'] = out_dict
+        write_item_charts(item_charts, 'GBF4_SNES', SAVE_DIR)
             
             
             
@@ -3530,8 +3423,7 @@ def process_biodiversity_data(files, SAVE_DIR):
         # Drop the per-species 'ALL' aggregate (re-aggregated explicitly in sum charts).
         # Keep AUSTRALIA rows so the AUSTRALIA region selection shows data in the report.
         bio_df = bio_df.query('species != "ALL"')
-        _ecnes_species_order = (_paged_species_order(bio_paths, 'xr_biodiversity_GBF4_ECNES_ag')
-                                or sorted(bio_df['species'].unique().tolist()))
+        item_charts = {}                                                   # chart -> out_dict, written one JS per item
 
         # ---------------- (GBF4 ECNES) Ranking  ----------------
         bio_rank_total = bio_df.query('Water_supply != "ALL" and Landuse != "ALL" and `Agricultural Management` != "ALL" and region != "AUSTRALIA"')\
@@ -3579,7 +3471,7 @@ def process_biodiversity_data(files, SAVE_DIR):
         out_dict = build_out_dict_bulk(df_wide_pct, df_wide_area, ['region_level', 'region', 'species'])
 
         write_bio_target_summary(df_region, bio_df, 'BIO_GBF4_ECNES_target_summary', SAVE_DIR)
-        _write_paged_chart_js(out_dict, 'BIO_GBF4_ECNES_overview_sum', SAVE_DIR, species_order=_ecnes_species_order)
+        item_charts['overview_sum'] = out_dict
 
         # --- BIO_GBF4_ECNES_Sum: per-species Type breakdown from pre-computed sum CSV ---
         sum_bio_paths = files.query(
@@ -3609,7 +3501,7 @@ def process_biodiversity_data(files, SAVE_DIR):
 
             out_dict_sum = build_out_dict_bulk(df_wide_sum_pct, df_wide_sum_area, ['region_level', 'region', 'species'])
             out_dict_sum = add_bio_target_lines(out_dict_sum, bio_df)
-            _write_paged_chart_js(out_dict_sum, 'BIO_GBF4_ECNES_Sum', SAVE_DIR, species_order=_ecnes_species_order)
+            item_charts['Sum'] = out_dict_sum
 
         # ---------------- (GBF4 ECNES) Ag  ----------------
         bio_df_ag = bio_df.query('Type == "Agricultural Land-use" and Landuse != "ALL"').copy()
@@ -3628,7 +3520,7 @@ def process_biodiversity_data(files, SAVE_DIR):
 
         out_dict = build_out_dict_bulk(df_wide_pct, df_wide_area, ['region_level', 'region', 'species', 'water'])
 
-        _write_paged_chart_js(out_dict, 'BIO_GBF4_ECNES_Ag', SAVE_DIR, species_order=_ecnes_species_order)
+        item_charts['Ag'] = out_dict
 
         # ---------------- (GBF4 ECNES) Agricultural Management  ----------------
         bio_df_am = bio_df.query('Type == "Agricultural Management" and Landuse != "ALL" and `Agricultural Management` != "ALL"').copy()
@@ -3648,7 +3540,7 @@ def process_biodiversity_data(files, SAVE_DIR):
 
         out_dict = build_out_dict_bulk(df_wide_pct, df_wide_area, ['region_level', 'region', 'species', 'am', 'water'])
 
-        _write_paged_chart_js(out_dict, 'BIO_GBF4_ECNES_Am', SAVE_DIR, species_order=_ecnes_species_order)
+        item_charts['Am'] = out_dict
 
         # ---------------- (GBF4 ECNES) Non-ag  ----------------
         _g4e_nonag_src = bio_df.query('Water_supply != "ALL" and Landuse != "ALL" and `Agricultural Management` != "ALL"').query('Type == "Non-Agricultural Land-use"')
@@ -3667,7 +3559,8 @@ def process_biodiversity_data(files, SAVE_DIR):
 
         out_dict = build_out_dict_bulk(df_wide_pct, df_wide_area, ['region_level', 'region', 'species'])
 
-        _write_paged_chart_js(out_dict, 'BIO_GBF4_ECNES_NonAg', SAVE_DIR, species_order=_ecnes_species_order)
+        item_charts['NonAg'] = out_dict
+        write_item_charts(item_charts, 'GBF4_ECNES', SAVE_DIR)
     
     
     
@@ -3746,6 +3639,7 @@ def process_biodiversity_data(files, SAVE_DIR):
             f.write(';\n')
 
         # ---------------- (GBF8 SPECIES) Ag  ----------------
+        gbf8_item_charts = {}                                              # chart -> out_dict, written one JS per item
         bio_df_ag = bio_df.query('Type == "Agricultural Land-use" and Landuse != "ALL"').copy()
 
         df_wide = groupby_to_records(bio_df_ag, ['region_level', 'region', 'species', 'Water_supply', 'Landuse'], ['region_level', 'region', 'species', 'water', 'name', 'data'], value_cols=('Year', 'Value (%)'))
@@ -3763,11 +3657,7 @@ def process_biodiversity_data(files, SAVE_DIR):
                 out_dict[region_level][region][species] = {}
             out_dict[region_level][region][species][water] = df.to_dict(orient='records')
 
-        filename = f'BIO_GBF8_SPECIES_Ag'
-        with open(f'{SAVE_DIR}/{filename}.js', 'w') as f:
-            f.write(f'window["{filename}"] = ')
-            json.dump(out_dict, f, separators=(',', ':'))
-            f.write(';\n')
+        gbf8_item_charts['Ag'] = out_dict
 
         # ---------------- (GBF8 SPECIES) Agricultural Management  ----------------
         bio_df_am = bio_df.query('Type == "Agricultural Management" and Landuse != "ALL" and `Agricultural Management` != "ALL"').copy()
@@ -3790,11 +3680,7 @@ def process_biodiversity_data(files, SAVE_DIR):
                 out_dict[region_level][region][species][am] = {}
             out_dict[region_level][region][species][am][water] = df.to_dict(orient='records')
 
-        filename = f'BIO_GBF8_SPECIES_Am'
-        with open(f'{SAVE_DIR}/{filename}.js', 'w') as f:
-            f.write(f'window["{filename}"] = ')
-            json.dump(out_dict, f, separators=(',', ':'))
-            f.write(';\n')
+        gbf8_item_charts['Am'] = out_dict
 
         # ---------------- (GBF8 SPECIES) Non-ag  ----------------
         _g8sp_nonag_src = bio_df.query('Water_supply != "ALL" and Landuse != "ALL" and `Agricultural Management` != "ALL"').query('Type == "Non-Agricultural Land-use"')
@@ -3812,11 +3698,8 @@ def process_biodiversity_data(files, SAVE_DIR):
                 out_dict[region_level][region] = {}
             out_dict[region_level][region][species] = df.to_dict(orient='records')
 
-        filename = f'BIO_GBF8_SPECIES_NonAg'
-        with open(f'{SAVE_DIR}/{filename}.js', 'w') as f:
-            f.write(f'window["{filename}"] = ')
-            json.dump(out_dict, f, separators=(',', ':'))
-            f.write(';\n')
+        gbf8_item_charts['NonAg'] = out_dict
+        write_item_charts(gbf8_item_charts, 'GBF8_SPECIES', SAVE_DIR)
         
         
     

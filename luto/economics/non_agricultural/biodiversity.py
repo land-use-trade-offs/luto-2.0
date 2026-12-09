@@ -21,7 +21,7 @@ import numpy as np
 
 from luto import settings
 from luto.data import Data
-from functools import lru_cache
+from luto import tools
 from luto.settings import (
     BIO_CONTRIBUTION_ENV_PLANTING,
     BIO_CONTRIBUTION_CARBON_PLANTING_BLOCK, 
@@ -262,7 +262,7 @@ def get_breq_matrix(data: Data, ag_b_mrj: np.ndarray, lumap: np.ndarray, bio_qua
 
 
 
-@lru_cache(maxsize=1)
+@tools.cache_last_call
 def get_non_ag_lu_biodiv_contribution(data: Data) -> dict[int, float]:
     return {
         # Environmental plantings

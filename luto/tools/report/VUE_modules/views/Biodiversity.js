@@ -14,25 +14,24 @@ window.BiodiversityView = {
     const availableRegionLevels = ['region_state', 'region_NRM'];
     const selectRegionLevel = ref('region_state');
 
-    // ── Paged species (SNES / ECNES / GBF3_NVIS) ────────────────────────────
-    // The index and chart files land on `window`, which Vue does not track: a computed read
-    // before its script arrives would cache null for good. Each load bumps a tick the
-    // computeds read, so they re-evaluate once the data is there.
+    // ── Item families (GBF3 NVIS, GBF4 SNES / ECNES, GBF8 species) ─────────────
+    // One map JS and one chart JS per item (create_report_layers.get_map2json_items,
+    // create_report_data.write_item_charts); the family's index lists the items. Picking an
+    // item loads its two files; only the shown item is held. The index lands on `window`,
+    // which Vue does not track: each load bumps a tick the computeds read.
     const indexTick = ref(0);
     const chartTick = ref(0);
-    const selectPage = ref(0);
-    const isPaged = computed(() => !!mapRegister[selectMetric.value]?.[selectCategory.value]?.paged);
-    const pagedIndex = computed(() => {
+    const isItems = computed(() => !!mapRegister[selectMetric.value]?.items);
+    const itemIndex = computed(() => {
       indexTick.value;
-      if (!isPaged.value) return null;
-      const idxName = mapRegister[selectMetric.value]?.[selectCategory.value]?.indexName;
-      return idxName ? (window[idxName] ?? null) : null;
+      const entry = mapRegister[selectMetric.value]?.items;
+      return entry ? (window[entry.indexName] ?? null) : null;
     });
-    const totalPages = computed(() => Object.keys(pagedIndex.value?.pages ?? {}).length);
-    const currentPageInfo = computed(() => {
-      if (!pagedIndex.value) return null;
-      return pagedIndex.value.pages?.[String(selectPage.value)] ?? null;
-    });
+    const itemMap = Vue.shallowRef(null);        // {tree: {category: tree}, layers: {category: {combo: {year: leaf}}}}
+    const itemCharts = Vue.shallowRef(null);     // {chart: {region_level: {region: data}}}
+    const itemFilter = ref('');
+    let loadedItem = null;
+    let latestItem = null;
 
     const availableYears = ref([]);
     const availableUnit = window.ReportLabels.units;
@@ -74,6 +73,8 @@ window.BiodiversityView = {
 
     const METRICS_WITH_SPECIES = ['GBF3_NVIS', 'GBF4_SNES', 'GBF4_ECNES', 'GBF8_GROUP', 'GBF8_SPECIES'];
     const hasSpecies = computed(() => METRICS_WITH_SPECIES.includes(selectMetric.value));
+    // GBF8 groups: the group is a level of the map tree; the item families pick it from their index.
+    const treeSpecies = computed(() => hasSpecies.value && !isItems.value);
     const speciesLabel = computed(() => {
       const m = selectMetric.value;
       if (m === 'GBF3_NVIS') return 'Veg group:';
@@ -129,28 +130,33 @@ window.BiodiversityView = {
 
     // ── Per-combo map layer loader ──────────────────────────────────────────
     const { currentLayerData, ensureComboLayer } = window.createMapLayerLoader(VIEW_NAME);
+    const _safeKey = v => String(v).replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');   // = data_tools.safe_key
+
+    // The shown layer {year: leaf}: an item family's from the item's map file, the others' from
+    // the combo file (null while it loads).
+    const currentLayer = computed(() => {
+      if (!isItems.value) return currentLayerData.value;
+      if (!itemMap.value) return null;
+      const combo = buildCombo(selectCategory.value).map(_safeKey).join('__');
+      return itemMap.value.layers?.[selectCategory.value]?.[combo] ?? {};
+    });
 
     // Layer toggle: a second click on the selected land use hides its map layer
-    const { layerOn, clickLayer, layerButtonClass, layerButtonTitle } = window.createLayerToggle(selectLanduse, [currentLayerData, selectSpecies]);
+    const { layerOn, clickLayer, layerButtonClass, layerButtonTitle } = window.createLayerToggle(selectLanduse, [currentLayer, selectSpecies]);
     const selectMapData = computed(() => {
-      const data = currentLayerData.value;
+      const data = currentLayer.value;
       if (!data || !layerOn.value) return {};
-      // Paged layers: outer key = species name, inner key = year.
-      if (isPaged.value && hasSpecies.value && selectSpecies.value) {
-        return data?.[selectSpecies.value]?.[selectYear.value] ?? {};
-      }
       return data?.[selectYear.value] ?? {};
     });
 
-    // A species can be listed but have no map layer: the writer only keeps layers scoring
-    // above 1 ha Australia-wide, and species whose only score is the outside-LUTO baseline
-    // never get one at all. Say so rather than showing a blank map that reads as a bug.
-    // `currentLayerData` is nulled while ensureComboLayer fetches, without flipping
-    // isLoadingData — so check it too, or this flashes on every combo switch.
+    // A species can be listed but have no map layer: the report maps only layers scoring
+    // above 1 ha Australia-wide. Say so rather than showing a blank map that reads as a bug.
+    // `currentLayer` is null while a file loads, without flipping isLoadingData — so check
+    // it too, or this flashes on every switch.
     const hasMapData = computed(() => window.MapCells.hasData(selectMapData.value));
     const showNoMapData = computed(() =>
       dataLoaded.value && !isLoadingData.value
-      && currentLayerData.value !== null && layerOn.value && !hasMapData.value
+      && currentLayer.value !== null && layerOn.value && !hasMapData.value
     );
 
     // For the quality metric, chart data has an extra 'backend' outermost key.
@@ -159,48 +165,39 @@ window.BiodiversityView = {
       return isQuality ? window[name]?.[selectBackend.value] : window[name];
     }
 
+    // The chart node of the shown region for a category: an item family's from the item's chart
+    // file (no item level below the region); the others' from the metric's chart files, below
+    // the species for GBF8 groups.
+    const ITEM_CHARTS = { 'Sum': 'Sum', 'Ag': 'Ag', 'Ag Mgt': 'Am', 'Non-Ag': 'NonAg' };
+    function regionNode(cat) {
+      const level = selectRegionLevel.value;
+      const region = selectRegion.value;
+      if (isItems.value) {
+        const charts = itemCharts.value;
+        const chart = charts?.[ITEM_CHARTS[cat]] ?? (cat === 'Sum' ? charts?.overview_sum : undefined);
+        return chart?.[level]?.[region];
+      }
+      const cr = chartRegister[selectMetric.value];
+      const entry = cat === 'Sum' ? (cr?.['Sum'] ?? cr?.['overview']?.['sum']) : cr?.[cat];
+      const node = qualityRoot(entry?.name)?.[level]?.[region];
+      return hasSpecies.value ? node?.[selectSpecies.value] : node;
+    }
+
+    // The category's data below the region node: Ag by water, Ag Mgt by option then water.
+    function categoryNode(cat) {
+      const node = regionNode(cat);
+      if (cat === 'Ag') return node?.[selectWater.value];
+      if (cat === 'Ag Mgt') return node?.[selectAgMgt.value]?.[selectWater.value];
+      return node;
+    }
+
     const selectMultiInput = computed(() => {
       chartTick.value;
       if (!dataLoaded.value) return null;
-      const metric = selectMetric.value;
       const cat = selectCategory.value;
-      const cr = chartRegister[metric];
-      const region = selectRegion.value;
-      const water = selectWater.value;
-      const agMgt = selectAgMgt.value;
       const landuse = selectLanduse.value;
-      const species = selectSpecies.value;
-      const withSpecies = hasSpecies.value;
-
-      let candidate = null;
-
-      if (cat === 'Sum') {
-        const sumEntry = cr?.['Sum'] ?? cr?.['overview']?.['sum'];
-        if (!sumEntry) return null;
-        const raw = qualityRoot(sumEntry.name)?.[selectRegionLevel.value]?.[region];
-        if (!raw) return null;
-        candidate = withSpecies ? raw?.[species] : raw;
-      } else if (cat === 'Ag') {
-        const entry = cr?.['Ag'];
-        if (!entry) return null;
-        const root = qualityRoot(entry.name);
-        const node = withSpecies ? root?.[selectRegionLevel.value]?.[region]?.[species] : root?.[selectRegionLevel.value]?.[region];
-        candidate = node?.[water];
-      } else if (cat === 'Ag Mgt') {
-        const entry = cr?.['Ag Mgt'];
-        if (!entry) return null;
-        const root = qualityRoot(entry.name);
-        const node = withSpecies ? root?.[selectRegionLevel.value]?.[region]?.[species] : root?.[selectRegionLevel.value]?.[region];
-        candidate = node?.[agMgt]?.[water];
-      } else if (cat === 'Non-Ag') {
-        const entry = cr?.['Non-Ag'];
-        if (!entry) return null;
-        const raw = qualityRoot(entry.name)?.[selectRegionLevel.value]?.[region];
-        candidate = withSpecies ? raw?.[species] : raw;
-      }
-
+      const candidate = categoryNode(cat);
       if (!candidate || Array.isArray(candidate) || candidate['Area'] === undefined) return null;
-
       if (landuse !== 'ALL' && cat !== 'Sum') {
         return {
           Percent: (candidate.Percent || []).filter(s => s.name === landuse),
@@ -216,43 +213,24 @@ window.BiodiversityView = {
     };
 
     const selectChartData = computed(() => {
-      const metric = selectMetric.value;
-      const cat = selectCategory.value;
-      const agMgt = selectAgMgt.value;
-      const water = selectWater.value;
-      const landuse = selectLanduse.value;
-      const region = selectRegion.value;
-      const species = selectSpecies.value;
-      const withSpecies = hasSpecies.value;
       chartTick.value;
       if (!dataLoaded.value) return {};
-      const cr = chartRegister[metric];
-      const dataRoot = qualityRoot(cr?.[cat]?.["name"]);
-      const regionNode = dataRoot?.[selectRegionLevel.value]?.[region];
-      const chartData = withSpecies ? regionNode?.[species] : regionNode;
-      let seriesData;
-
-      if (cat === "Sum") {
-        const sumEntry = cr?.['Sum'] ?? cr?.['overview']?.['sum'];
-        const rawSumData = qualityRoot(sumEntry?.['name'])?.[selectRegionLevel.value]?.[region];
-        const candidate = withSpecies ? rawSumData?.[species] : rawSumData;
+      const cat = selectCategory.value;
+      const landuse = selectLanduse.value;
+      const candidate = categoryNode(cat);
+      let seriesData = [];
+      if (cat === 'Sum') {
         const isMultiInput = candidate && !Array.isArray(candidate) && candidate['Area'] !== undefined;
         seriesData = isMultiInput ? [] : (candidate || []);
-      } else if (cat === "Ag") {
-        const agData = chartData?.[water];
-        seriesData = Array.isArray(agData) ? agData.filter(s => landuse === "ALL" || s.name === landuse) : [];
-      } else if (cat === "Ag Mgt") {
-        const amData = chartData?.[agMgt]?.[water];
-        seriesData = Array.isArray(amData) ? amData.filter(s => landuse === "ALL" || s.name === landuse) : [];
-      } else if (cat === "Non-Ag") {
-        seriesData = Array.isArray(chartData) ? chartData.filter(s => landuse === "ALL" || s.name === landuse) : [];
+      } else if (Array.isArray(candidate)) {
+        seriesData = candidate.filter(s => landuse === 'ALL' || s.name === landuse);
       }
       return {
         ...window["Chart_default_options"],
         chart: { height: 440 },
         plotOptions: { column: { stacking: 'normal' } },
         yAxis: { title: { text: availableUnit["Biodiversity"] } },
-        series: seriesData || [],
+        series: seriesData,
       };
     });
 
@@ -260,6 +238,7 @@ window.BiodiversityView = {
 
     // ── Helpers ──────────────────────────────────────────────────────────────
     function getTree(metric, cat) {
+      if (isItems.value) return itemMap.value?.tree?.[cat] ?? (cat === "Sum" || cat === "Non-Ag" ? [] : {});
       const rawTree = window[mapRegister[metric]?.[cat]?.indexName]?.tree ?? (cat === "Non-Ag" ? [] : {});
       // For quality metric the outermost tree key is backend — slice it so doCascade
       // sees the same structure as every other metric (lm → lu, am → lm → lu, etc.).
@@ -269,9 +248,13 @@ window.BiodiversityView = {
       return rawTree;
     }
 
+    // The index of the metric's maps: a category's combo index, or an item family's item index —
+    // then the item shown (kept if the family lists it, else the first) and its files. The list is
+    // the items with a map (Jinzhu, 2026-12-09).
     async function ensureIndexLoaded(metric, cat) {
-      const entry = mapRegister[metric]?.[cat];
-      if (entry && !window[entry.indexName]) {
+      const items = mapRegister[metric]?.items;
+      const entry = items ?? mapRegister[metric]?.[cat];
+      if (entry?.indexName && !window[entry.indexName]) {
         isLoadingData.value = true;
         try {
           await loadScript(entry.indexPath, entry.indexName, VIEW_NAME);
@@ -280,244 +263,124 @@ window.BiodiversityView = {
           indexTick.value++;
         }
       }
+      if (!items) return;
+      availableSpecies.value = Object.keys(window[items.indexName]?.items ?? {});
+      const keep = [selectSpecies.value, previousSelections.value[cat]?.species].find(item => availableSpecies.value.includes(item));
+      selectSpecies.value = keep ?? (availableSpecies.value[0] || '');
+      if (selectSpecies.value) await loadItem(selectSpecies.value);
     }
 
-    // Build combo array for ensureComboLayer
-    function buildCombo(cat, tree, withSpecies) {
+    // An item's map and chart files; only the last item asked for is kept (a slow file can land
+    // after the user has picked another). One load per item: a second call for an item still loading
+    // (ensureIndexLoaded and the selectSpecies watcher both ask) waits on the first, which alone reads
+    // the files' globals before deleting them.
+    const itemLoads = new Map();                                       // key -> the load in flight
+    function loadItem(item) {
       const metric = selectMetric.value;
-      const isQuality = metric === 'quality';
-      const b = isQuality ? [selectBackend.value] : [];
-      // Paged metrics: species is the JS outer key, NOT part of the file combo.
-      if (isPaged.value) {
-        if (cat === "Sum")    return [...b, selectLanduse.value];
-        if (cat === "Ag")     return [...b, selectWater.value, selectLanduse.value];
-        if (cat === "Ag Mgt") return [...b, selectAgMgt.value, selectWater.value, selectLanduse.value];
-        if (cat === "Non-Ag") return [...b, selectLanduse.value];
-        return [...b, selectLanduse.value];
+      const key = `${metric}||${item}`;
+      latestItem = key;
+      if (loadedItem === key) return Promise.resolve();
+      if (!itemLoads.has(key)) {
+        itemLoads.set(key, readItem(metric, item, key).finally(() => itemLoads.delete(key)));
       }
-      if (cat === "Sum") {
-        return [...b, ...(withSpecies ? [selectSpecies.value, selectLanduse.value] : [selectLanduse.value])];
-      } else if (cat === "Ag") {
-        return [...b, ...(withSpecies ? [selectWater.value, selectSpecies.value, selectLanduse.value] : [selectWater.value, selectLanduse.value])];
-      } else if (cat === "Ag Mgt") {
-        return [...b, ...(withSpecies ? [selectAgMgt.value, selectWater.value, selectSpecies.value, selectLanduse.value] : [selectAgMgt.value, selectWater.value, selectLanduse.value])];
-      } else if (cat === "Non-Ag") {
-        return [...b, ...(withSpecies ? [selectSpecies.value, selectLanduse.value] : [selectLanduse.value])];
-      }
-      return [...b, selectLanduse.value];
+      return itemLoads.get(key);
     }
 
-    function _pagedSpecies() {
-      // Species list for the current page from the index's pages field.
-      return currentPageInfo.value?.species || [];
-    }
-
-    async function _ensureLayer(cat, tree, withSpecies) {
-      const metric = selectMetric.value;
-      const entry  = mapRegister[metric]?.[cat];
-      if (!entry?.layerPrefix) return;
-      const combo = buildCombo(cat, tree, withSpecies);
-      if (isPaged.value) {
-        // Paged layers exist only as <prefix>__<combo>_<start>_<end>.js.
-        if (!currentPageInfo.value) return;
-        const { start, end } = currentPageInfo.value;
-        await ensureComboLayer(entry.layerPrefix, combo, [start, end]);
-      } else {
-        await ensureComboLayer(entry.layerPrefix, combo);
-      }
-    }
-
-    async function doCascade(cat) {
-      const metric = selectMetric.value;
-      const tree = getTree(metric, cat);
-      const withSpecies = hasSpecies.value;
-      const paged = isPaged.value;
-      const curW = selectWater.value, curL = selectLanduse.value;
-      const curAm = selectAgMgt.value, curSp = selectSpecies.value;
-
-      if (cat === "Sum") {
-        availableAgMgt.value = []; availableWater.value = [];
-        if (withSpecies && paged) {
-          // tree: [lu]  — species come from pages
-          availableLanduse.value = Array.isArray(tree) ? tree : Object.keys(tree);
-          availableSpecies.value = _pagedSpecies();
-          const prevSp = previousSelections.value["Sum"]?.species || curSp;
-          selectSpecies.value = (prevSp && availableSpecies.value.includes(prevSp)) ? prevSp : (availableSpecies.value[0] || '');
-        } else if (withSpecies && !Array.isArray(tree)) {
-          // tree: { species: [lu] }
-          availableSpecies.value = Object.keys(tree);
-          const prevSp = previousSelections.value["Sum"]?.species || curSp;
-          selectSpecies.value = (prevSp && availableSpecies.value.includes(prevSp)) ? prevSp : (availableSpecies.value[0] || '');
-          availableLanduse.value = tree[selectSpecies.value] || [];
-        } else {
-          availableSpecies.value = [];
-          selectSpecies.value = '';
-          availableLanduse.value = Array.isArray(tree) ? tree : Object.keys(tree);
-        }
-        const prevLU = previousSelections.value["Sum"]?.landuse || curL;
-        selectLanduse.value = (prevLU && availableLanduse.value.includes(prevLU)) ? prevLU : (availableLanduse.value[0] || '');
-
-      } else if (cat === "Ag") {
-        if (withSpecies && paged) {
-          // tree: { water: [lu] }  — species from pages
-          availableWater.value = Object.keys(tree);
-          const prevW = previousSelections.value["Ag"]?.water || curW;
-          selectWater.value = (prevW && availableWater.value.includes(prevW)) ? prevW : (availableWater.value[0] || '');
-          availableLanduse.value = tree[selectWater.value] || [];
-          availableSpecies.value = _pagedSpecies();
-          const prevSp = previousSelections.value["Ag"]?.species || curSp;
-          selectSpecies.value = (prevSp && availableSpecies.value.includes(prevSp)) ? prevSp : (availableSpecies.value[0] || '');
-        } else if (withSpecies) {
-          // tree: { water: { species: [lu] } }
-          availableWater.value = Object.keys(tree);
-          const prevW = previousSelections.value["Ag"]?.water || curW;
-          selectWater.value = (prevW && availableWater.value.includes(prevW)) ? prevW : (availableWater.value[0] || '');
-          availableSpecies.value = Object.keys(tree[selectWater.value] || {});
-          const prevSp = previousSelections.value["Ag"]?.species || curSp;
-          selectSpecies.value = (prevSp && availableSpecies.value.includes(prevSp)) ? prevSp : (availableSpecies.value[0] || '');
-          availableLanduse.value = tree[selectWater.value]?.[selectSpecies.value] || [];
-        } else {
-          // tree: { water: [lu] }
-          availableSpecies.value = []; selectSpecies.value = '';
-          availableWater.value = Object.keys(tree);
-          const prevW = previousSelections.value["Ag"]?.water || curW;
-          selectWater.value = (prevW && availableWater.value.includes(prevW)) ? prevW : (availableWater.value[0] || '');
-          availableLanduse.value = tree[selectWater.value] || [];
-        }
-        const prevLU = previousSelections.value["Ag"]?.landuse || curL;
-        selectLanduse.value = (prevLU && availableLanduse.value.includes(prevLU)) ? prevLU : (availableLanduse.value[0] || '');
-
-      } else if (cat === "Ag Mgt") {
-        if (withSpecies && paged) {
-          // tree: { am: { lm: [lu] } }  — species from pages
-          availableAgMgt.value = Object.keys(tree);
-          const prevAm = previousSelections.value["Ag Mgt"]?.agMgt || curAm;
-          selectAgMgt.value = (prevAm && availableAgMgt.value.includes(prevAm)) ? prevAm : (availableAgMgt.value[0] || '');
-          availableWater.value = Object.keys(tree[selectAgMgt.value] || {});
-          const prevW = previousSelections.value["Ag Mgt"]?.water || curW;
-          selectWater.value = (prevW && availableWater.value.includes(prevW)) ? prevW : (availableWater.value[0] || '');
-          availableLanduse.value = tree[selectAgMgt.value]?.[selectWater.value] || [];
-          availableSpecies.value = _pagedSpecies();
-          const prevSp = previousSelections.value["Ag Mgt"]?.species || curSp;
-          selectSpecies.value = (prevSp && availableSpecies.value.includes(prevSp)) ? prevSp : (availableSpecies.value[0] || '');
-        } else if (withSpecies) {
-          // tree: { am: { lm: { species: [lu] } } }
-          availableAgMgt.value = Object.keys(tree);
-          const prevAm = previousSelections.value["Ag Mgt"]?.agMgt || curAm;
-          selectAgMgt.value = (prevAm && availableAgMgt.value.includes(prevAm)) ? prevAm : (availableAgMgt.value[0] || '');
-          availableWater.value = Object.keys(tree[selectAgMgt.value] || {});
-          const prevW = previousSelections.value["Ag Mgt"]?.water || curW;
-          selectWater.value = (prevW && availableWater.value.includes(prevW)) ? prevW : (availableWater.value[0] || '');
-          availableSpecies.value = Object.keys(tree[selectAgMgt.value]?.[selectWater.value] || {});
-          const prevSp = previousSelections.value["Ag Mgt"]?.species || curSp;
-          selectSpecies.value = (prevSp && availableSpecies.value.includes(prevSp)) ? prevSp : (availableSpecies.value[0] || '');
-          availableLanduse.value = tree[selectAgMgt.value]?.[selectWater.value]?.[selectSpecies.value] || [];
-        } else {
-          // tree: { am: { lm: [lu] } }
-          availableSpecies.value = []; selectSpecies.value = '';
-          availableAgMgt.value = Object.keys(tree);
-          const prevAm = previousSelections.value["Ag Mgt"]?.agMgt || curAm;
-          selectAgMgt.value = (prevAm && availableAgMgt.value.includes(prevAm)) ? prevAm : (availableAgMgt.value[0] || '');
-          availableWater.value = Object.keys(tree[selectAgMgt.value] || {});
-          const prevW = previousSelections.value["Ag Mgt"]?.water || curW;
-          selectWater.value = (prevW && availableWater.value.includes(prevW)) ? prevW : (availableWater.value[0] || '');
-          availableLanduse.value = tree[selectAgMgt.value]?.[selectWater.value] || [];
-        }
-        const prevLU = previousSelections.value["Ag Mgt"]?.landuse || curL;
-        selectLanduse.value = (prevLU && availableLanduse.value.includes(prevLU)) ? prevLU : (availableLanduse.value[0] || '');
-
-      } else if (cat === "Non-Ag") {
-        availableAgMgt.value = []; availableWater.value = [];
-        if (withSpecies && paged) {
-          // tree: [lu]  — species from pages
-          availableLanduse.value = Array.isArray(tree) ? tree : Object.keys(tree);
-          availableSpecies.value = _pagedSpecies();
-          const prevSp = previousSelections.value["Non-Ag"]?.species || curSp;
-          selectSpecies.value = (prevSp && availableSpecies.value.includes(prevSp)) ? prevSp : (availableSpecies.value[0] || '');
-        } else if (withSpecies && !Array.isArray(tree)) {
-          // tree: { species: [lu] }
-          availableSpecies.value = Object.keys(tree);
-          const prevSp = previousSelections.value["Non-Ag"]?.species || curSp;
-          selectSpecies.value = (prevSp && availableSpecies.value.includes(prevSp)) ? prevSp : (availableSpecies.value[0] || '');
-          availableLanduse.value = tree[selectSpecies.value] || [];
-        } else {
-          availableSpecies.value = []; selectSpecies.value = '';
-          availableLanduse.value = Array.isArray(tree) ? tree : Object.keys(tree);
-        }
-        const prevLU = previousSelections.value["Non-Ag"]?.landuse || curL;
-        selectLanduse.value = (prevLU && availableLanduse.value.includes(prevLU)) ? prevLU : (availableLanduse.value[0] || '');
-      }
-
-      await _ensureLayerAndChartPage(cat, tree, withSpecies);
-    }
-
-    // The map layer and (paged metrics) the chart page, fetched together.
-    async function _ensureLayerAndChartPage(cat, tree, withSpecies) {
-      const layer = _ensureLayer(cat, tree, withSpecies);
-      if (!(isPaged.value && currentPageInfo.value)) return layer;
-      const { start, end } = currentPageInfo.value;
+    async function readItem(metric, item, key) {
+      const mapEntry = mapRegister[metric].items;
+      const chartEntry = chartRegister[metric].items;
+      const fileName = window[mapEntry.indexName].items[item];
+      const mapVar = `${mapEntry.varPrefix}__${fileName}`;
+      const chartVar = `${chartEntry.varPrefix}__${fileName}`;
       isLoadingData.value = true;
       try {
-        await Promise.all([layer, _loadChartPage(start, end, cat)]);
+        await Promise.allSettled([
+          loadScript(`${mapEntry.folder}/${fileName}.js`, mapVar, VIEW_NAME),
+          loadScript(`${chartEntry.folder}/${fileName}.js`, chartVar, VIEW_NAME),     // an item without a chart: no file
+        ]);
       } finally {
         isLoadingData.value = false;
       }
+      const map = window[mapVar] ?? null;
+      const charts = window[chartVar] ?? null;
+      delete window[mapVar];
+      delete window[chartVar];
+      if (latestItem !== key) return;
+      itemMap.value = map;
+      itemCharts.value = charts;
+      loadedItem = key;
+      chartTick.value++;
+    }
+
+    // The combo of the shown layer: [backend,] [option,] [water,] [species (GBF8 groups),] land use.
+    function buildCombo(cat) {
+      const b = selectMetric.value === 'quality' ? [selectBackend.value] : [];
+      const sp = treeSpecies.value ? [selectSpecies.value] : [];
+      if (cat === "Ag") return [...b, selectWater.value, ...sp, selectLanduse.value];
+      if (cat === "Ag Mgt") return [...b, selectAgMgt.value, selectWater.value, ...sp, selectLanduse.value];
+      return [...b, ...sp, selectLanduse.value];
+    }
+
+    // The combo file of the shown layer (an item family's layers are in the item's map file).
+    async function _ensureLayer(cat) {
+      const entry = mapRegister[selectMetric.value]?.[cat];
+      if (!entry?.layerPrefix) return;
+      await ensureComboLayer(entry.layerPrefix, buildCombo(cat));
+    }
+
+    // The value kept for a level: the previous one if still offered, else the first.
+    const keepOrFirst = (prev, options) => (prev && options.includes(prev)) ? prev : (options[0] || '');
+
+    // Fill the selection levels of a category from its tree, top down, keeping what was picked.
+    // GBF8 groups carry the group as a tree level just above the land use; an item family's
+    // item comes from its index (ensureIndexLoaded), the other metrics have none.
+    async function doCascade(cat) {
+      const tree = getTree(selectMetric.value, cat);
+      const prev = previousSelections.value[cat] || {};
+      const withSpecies = treeSpecies.value;
+      if (!hasSpecies.value) {
+        availableSpecies.value = [];
+        selectSpecies.value = '';
+      }
+
+      // the node below the option and water levels: { species: [lu] } with GBF8 groups, else [lu]
+      let node = tree;
+      if (cat === "Ag Mgt") {
+        availableAgMgt.value = Object.keys(tree);
+        selectAgMgt.value = keepOrFirst(prev.agMgt || selectAgMgt.value, availableAgMgt.value);
+        node = tree[selectAgMgt.value] || {};
+      } else {
+        availableAgMgt.value = [];
+      }
+      if (cat === "Ag" || cat === "Ag Mgt") {
+        availableWater.value = Object.keys(node);
+        selectWater.value = keepOrFirst(prev.water || selectWater.value, availableWater.value);
+        node = node[selectWater.value] || (withSpecies ? {} : []);
+      } else {
+        availableWater.value = [];
+      }
+      if (withSpecies && !Array.isArray(node)) {
+        availableSpecies.value = Object.keys(node);
+        selectSpecies.value = keepOrFirst(prev.species || selectSpecies.value, availableSpecies.value);
+        node = node[selectSpecies.value] || [];
+      }
+      availableLanduse.value = Array.isArray(node) ? node : Object.keys(node);
+      selectLanduse.value = keepOrFirst(prev.landuse || selectLanduse.value, availableLanduse.value);
+
+      await _ensureLayer(cat);
     }
 
     async function loadAllCharts() {
       const pending = [];
       for (const metric of availableMetrics.value) {
-        const metricCr = chartRegister[metric];
-        for (const [key, val] of Object.entries(metricCr || {})) {
-          if (key === 'overview') {
-            for (const entry of Object.values(val || {})) {
-              if (entry?.paged) continue; // loaded on demand when page changes
-              if (entry?.name && !window[entry.name]) pending.push(loadScript(entry.path, entry.name, VIEW_NAME));
-            }
-          } else {
-            if (val?.paged) continue; // loaded on demand when page changes
-            if (val?.name && !window[val.name]) pending.push(loadScript(val.path, val.name, VIEW_NAME));
+        for (const [key, val] of Object.entries(chartRegister[metric] || {})) {
+          const entries = key === 'overview' ? Object.values(val || {}) : [val];     // `items`: per item, on pick
+          for (const entry of entries) {
+            if (entry?.name && !window[entry.name]) pending.push(loadScript(entry.path, entry.name, VIEW_NAME));
           }
         }
       }
       if (pending.length > 0) await Promise.allSettled(pending);
-      chartTick.value++;
-    }
-
-    // Load the chart page of the shown category (and the overview) for paged metrics and alias it
-    // to the base window name. Another category's page is loaded when that category is picked
-    // (doCascade), so a Sum view never fetches the large Ag Mgt page.
-    async function _loadChartPage(start, end, cat) {
-      const metric = selectMetric.value;
-      const metricCr = chartRegister[metric];
-      if (!metricCr) return;
-      const pending = [];
-      const entries = [];
-      for (const [key, val] of Object.entries(metricCr)) {
-        if (key === 'overview') {
-          for (const entry of Object.values(val || {})) {
-            if (!entry?.paged || !entry.name) continue;
-            const pagedName = `${entry.name}_${start}_${end}`;
-            if (!window[pagedName]) pending.push(loadScript(`data/${pagedName}.js`, pagedName, VIEW_NAME));
-            entries.push({ base: entry.name, paged: pagedName });
-          }
-        } else if (key === cat && val?.paged && val.name) {
-          const pagedName = `${val.name}_${start}_${end}`;
-          if (!window[pagedName]) pending.push(loadScript(`data/${pagedName}.js`, pagedName, VIEW_NAME));
-          entries.push({ base: val.name, paged: pagedName });
-        }
-      }
-      if (pending.length > 0) await Promise.allSettled(pending);
-      // A page the user has already left must not overwrite the current one.
-      const page = currentPageInfo.value;
-      if (selectMetric.value !== metric || selectCategory.value !== cat
-          || !page || page.start !== start || page.end !== end) return;
-      // Alias paged data to base names so existing chart lookup code is unchanged.
-      // The aliases hold the page too, so they are released with the view.
-      for (const { base, paged } of entries) {
-        window[base] = window[paged];
-      }
-      window.MemoryService.registerViewData(VIEW_NAME, entries.map(e => e.base));
       chartTick.value++;
     }
 
@@ -530,14 +393,28 @@ window.BiodiversityView = {
 
       METRIC_LABELS['GBF3_NVIS'] = 'GBF3 (NVIS)';
 
-      const enabledMetrics = ['quality'];
-      for (const [metric, settingKey] of Object.entries(METRIC_TO_SETTING)) {
-        if (metric === 'quality') continue;
-        if (!mapRegister[metric]) continue;
-        if (settingKey === null || runScenario[settingKey] !== 'off') {
-          enabledMetrics.push(metric);
-        }
-      }
+      // A metric is listed when its setting is on AND its writer wrote maps (Jinzhu, 2026-12-09): its map
+      // index loads (an item family's: the item index, with at least one item; the others: their first
+      // category's). A writer can write nothing with its setting on, e.g. WRITE_GBF3_NVIS 'selected' with
+      // no group targeted: then the metric is left out rather than shown empty.
+      const candidates = Object.entries(METRIC_TO_SETTING)
+        .filter(([metric, settingKey]) => metric !== 'quality' && mapRegister[metric]
+                                          && (settingKey === null || runScenario[settingKey] !== 'off'))
+        .map(([metric]) => metric);
+      const indexOf = metric => mapRegister[metric].items
+        ?? ALL_CATEGORIES.map(cat => mapRegister[metric][cat]).find(entry => entry?.indexPath);
+      const loaded = await Promise.allSettled(candidates.map(metric => {
+        const entry = indexOf(metric);
+        return window[entry.indexName] ? Promise.resolve() : loadScript(entry.indexPath, entry.indexName, VIEW_NAME);
+      }));
+      indexTick.value++;
+      const enabledMetrics = ['quality', ...candidates.filter((metric, position) => {
+        const entry = indexOf(metric);
+        const wrote = loaded[position].status === 'fulfilled'
+          && (!mapRegister[metric].items || Object.keys(window[entry.indexName]?.items ?? {}).length > 0);
+        if (!wrote) console.warn(`Biodiversity: ${metric} is on but wrote no maps (${entry.indexPath}); not listed`);
+        return wrote;
+      })];
       availableMetrics.value = enabledMetrics;
 
       if (enabledMetrics.includes('GBF2')) {
@@ -576,145 +453,70 @@ window.BiodiversityView = {
     watch(selectRegionLevel, () => { selectRegion.value = 'AUSTRALIA'; });
 
     watch(selectMetric, async (newMetric) => {
-      selectPage.value = 0;
       ensureCMAVegLoaded();
+      itemFilter.value = '';
       const mr = mapRegister[newMetric] || {};
       let cat = selectCategory.value;
       if (!mr[cat]) {
         cat = ALL_CATEGORIES.find(c => mr[c]) || cat;
-        selectCategory.value = cat;
+        selectCategory.value = cat;      // the category watcher does the rest
         return;
       }
       await ensureIndexLoaded(newMetric, cat);
       await doCascade(cat);
     });
 
+    // Remember a category's selection when leaving it.
     watch(selectCategory, async (newCat, oldCat) => {
-      selectPage.value = 0;
-      if (oldCat === "Sum") previousSelections.value["Sum"] = { species: selectSpecies.value, landuse: selectLanduse.value };
-      if (oldCat === "Ag") previousSelections.value["Ag"] = { water: selectWater.value, species: selectSpecies.value, landuse: selectLanduse.value };
-      if (oldCat === "Ag Mgt") previousSelections.value["Ag Mgt"] = { agMgt: selectAgMgt.value, water: selectWater.value, species: selectSpecies.value, landuse: selectLanduse.value };
-      if (oldCat === "Non-Ag") previousSelections.value["Non-Ag"] = { species: selectSpecies.value, landuse: selectLanduse.value };
+      if (oldCat) {
+        previousSelections.value[oldCat] = {
+          agMgt: selectAgMgt.value,
+          water: selectWater.value,
+          species: selectSpecies.value,
+          landuse: selectLanduse.value,
+        };
+      }
       await ensureIndexLoaded(selectMetric.value, newCat);
       await doCascade(newCat);
     });
 
+    // A level picked by hand: remember it, then refill the levels below it.
     watch(selectAgMgt, async (newAgMgt) => {
-      if (selectCategory.value !== "Ag Mgt") return;
+      if (selectCategory.value !== "Ag Mgt" || !newAgMgt) return;
       previousSelections.value["Ag Mgt"].agMgt = newAgMgt;
-      const metric = selectMetric.value;
-      const tree = getTree(metric, "Ag Mgt");
-      const withSpecies = hasSpecies.value;
-      const paged = isPaged.value;
-      availableWater.value = Object.keys(tree[newAgMgt] || {});
-      const prevW = previousSelections.value["Ag Mgt"].water;
-      selectWater.value = (prevW && availableWater.value.includes(prevW)) ? prevW : (availableWater.value[0] || '');
-      if (withSpecies && paged) {
-        availableLanduse.value = tree[newAgMgt]?.[selectWater.value] || [];
-        availableSpecies.value = _pagedSpecies();
-      } else if (withSpecies) {
-        availableSpecies.value = Object.keys(tree[newAgMgt]?.[selectWater.value] || {});
-        const prevSp = previousSelections.value["Ag Mgt"].species;
-        selectSpecies.value = (prevSp && availableSpecies.value.includes(prevSp)) ? prevSp : (availableSpecies.value[0] || '');
-        availableLanduse.value = tree[newAgMgt]?.[selectWater.value]?.[selectSpecies.value] || [];
-      } else {
-        availableLanduse.value = tree[newAgMgt]?.[selectWater.value] || [];
-      }
-      const prevL = previousSelections.value["Ag Mgt"].landuse;
-      selectLanduse.value = (prevL && availableLanduse.value.includes(prevL)) ? prevL : (availableLanduse.value[0] || '');
-      await _ensureLayer("Ag Mgt", tree, withSpecies);
+      await doCascade("Ag Mgt");
     });
 
     watch(selectWater, async (newWater) => {
       const cat = selectCategory.value;
-      if (cat !== "Ag" && cat !== "Ag Mgt") return;
+      if ((cat !== "Ag" && cat !== "Ag Mgt") || !newWater) return;
       previousSelections.value[cat].water = newWater;
-      const metric = selectMetric.value;
-      const tree = getTree(metric, cat);
-      const withSpecies = hasSpecies.value;
-      const paged = isPaged.value;
-      if (cat === "Ag") {
-        if (withSpecies && paged) {
-          availableLanduse.value = tree[newWater] || [];
-          availableSpecies.value = _pagedSpecies();
-        } else if (withSpecies) {
-          availableSpecies.value = Object.keys(tree[newWater] || {});
-          const prevSp = previousSelections.value["Ag"].species;
-          selectSpecies.value = (prevSp && availableSpecies.value.includes(prevSp)) ? prevSp : (availableSpecies.value[0] || '');
-          availableLanduse.value = tree[newWater]?.[selectSpecies.value] || [];
-        } else {
-          availableLanduse.value = tree[newWater] || [];
-        }
-      } else { // Ag Mgt
-        if (withSpecies && paged) {
-          availableLanduse.value = tree[selectAgMgt.value]?.[newWater] || [];
-          availableSpecies.value = _pagedSpecies();
-        } else if (withSpecies) {
-          availableSpecies.value = Object.keys(tree[selectAgMgt.value]?.[newWater] || {});
-          const prevSp = previousSelections.value["Ag Mgt"].species;
-          selectSpecies.value = (prevSp && availableSpecies.value.includes(prevSp)) ? prevSp : (availableSpecies.value[0] || '');
-          availableLanduse.value = tree[selectAgMgt.value]?.[newWater]?.[selectSpecies.value] || [];
-        } else {
-          availableLanduse.value = tree[selectAgMgt.value]?.[newWater] || [];
-        }
-      }
-      const prevL = previousSelections.value[cat].landuse;
-      selectLanduse.value = (prevL && availableLanduse.value.includes(prevL)) ? prevL : (availableLanduse.value[0] || '');
-      await _ensureLayer(cat, tree, withSpecies);
+      await doCascade(cat);
     });
 
     watch(selectSpecies, async (newSpecies) => {
       if (!hasSpecies.value || !newSpecies) return;
       const cat = selectCategory.value;
-      const metric = selectMetric.value;
-      const tree = getTree(metric, cat);
       previousSelections.value[cat].species = newSpecies;
-      // Paged: species is the JS outer key — landuse doesn't change with species selection.
-      if (!isPaged.value) {
-        if (cat === "Sum") {
-          availableLanduse.value = tree[newSpecies] || [];
-        } else if (cat === "Ag") {
-          availableLanduse.value = tree[selectWater.value]?.[newSpecies] || [];
-        } else if (cat === "Ag Mgt") {
-          availableLanduse.value = tree[selectAgMgt.value]?.[selectWater.value]?.[newSpecies] || [];
-        } else if (cat === "Non-Ag") {
-          availableLanduse.value = tree[newSpecies] || [];
-        }
-        if (!availableLanduse.value.includes(selectLanduse.value)) {
-          selectLanduse.value = availableLanduse.value[0] || '';
-        }
-      }
-      // For paged metrics selectSpecies just changes the map lookup — no file reload needed
-      // (the file already contains all species on this page). Only reload if non-paged.
-      if (!isPaged.value) {
-        await _ensureLayer(cat, tree, true);
-      }
+      if (isItems.value) await loadItem(newSpecies);
+      await doCascade(cat);
     });
 
     watch(selectLanduse, async (newLanduse) => {
       const cat = selectCategory.value;
-      const metric = selectMetric.value;
       previousSelections.value[cat] = { ...(previousSelections.value[cat] || {}), landuse: newLanduse };
-      const tree = getTree(metric, cat);
-      const withSpecies = hasSpecies.value;
-      await _ensureLayer(cat, tree, withSpecies);
-    });
-
-    watch(selectPage, async () => {
-      if (!isPaged.value || !selectCategory.value) return;
-      const cat    = selectCategory.value;
-      const metric = selectMetric.value;
-      const tree   = getTree(metric, cat);
-      availableSpecies.value = _pagedSpecies();
-      const prevSp = previousSelections.value[cat]?.species;
-      selectSpecies.value = (prevSp && availableSpecies.value.includes(prevSp))
-          ? prevSp : (availableSpecies.value[0] || '');
-      await _ensureLayerAndChartPage(cat, tree, hasSpecies.value);
+      await _ensureLayer(cat);
     });
 
     watch(selectBackend, async () => {
       if (selectMetric.value !== 'quality' || !selectCategory.value) return;
       await doCascade(selectCategory.value);
+    });
+
+    // The items shown in the list: those whose name holds the filter text (case ignored).
+    const shownSpecies = computed(() => {
+      const text = itemFilter.value.trim().toLowerCase();
+      return text ? availableSpecies.value.filter(item => item.toLowerCase().includes(text)) : availableSpecies.value;
     });
 
     const _state = {
@@ -729,8 +531,8 @@ window.BiodiversityView = {
       selectMapData, selectChartData, selectMultiInput, selectMultiYAxis,
       gbf2MaskOverlay, cmaVegOverlay, mapOverlays, showNoMapData,
       dataLoaded, isLoadingData, isDrawerOpen, toggleDrawer,
-      // Paged species
-      selectPage, isPaged, totalPages, currentPageInfo,
+      // Item families
+      isItems, itemFilter, shownSpecies,
     };
     const _fn = v => String(v).trim().replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
     _state.mapFileName = computed(() =>
@@ -865,37 +667,27 @@ window.BiodiversityView = {
       <!-- Map container with slide-out chart drawer -->
       <div style="position: relative; width: 100%; height: 100%; overflow: hidden;">
 
-        <!-- Species / VegGroup / Community panel — floating bottom-right, paginated for paged metrics -->
+        <!-- Species / VegGroup / Community panel — floating bottom-right: every item in one scrolling
+             list (the item families: filtered by the text box) -->
         <div v-if="dataLoaded && availableSpecies.length > 0"
-          class="absolute bottom-[20px] right-[20px] z-[1001] w-[280px] max-h-[290px] bg-white/85 rounded-lg shadow-md p-2 flex flex-col"
+          class="absolute bottom-[20px] right-[20px] z-[1001] w-[280px] max-h-[320px] bg-white/85 rounded-lg shadow-md p-2 flex flex-col"
           :class="{ 'right-[440px]': isDrawerOpen }"
           style="transition: right 0.3s ease;">
-          <div class="text-[0.8rem] font-medium mb-1 flex-shrink-0">{{ speciesLabel }}</div>
+          <div class="text-[0.8rem] font-medium mb-1 flex-shrink-0">
+            {{ speciesLabel }}
+            <span class="text-[0.6rem] text-gray-500 font-normal">{{ shownSpecies.length }} of {{ availableSpecies.length }}</span>
+          </div>
+          <input v-if="isItems"
+            v-model="itemFilter"
+            type="text"
+            placeholder="Filter by name…"
+            class="mb-1 px-1 py-0.5 text-[0.65rem] rounded border border-gray-300 flex-shrink-0" />
           <div class="flex flex-col gap-0.5 overflow-y-auto flex-1 pr-1">
-            <button v-for="val in availableSpecies" :key="val"
+            <button v-for="val in shownSpecies" :key="val"
               @click="selectSpecies = val"
               class="bg-white text-[#1f1f1f] text-[0.6rem] px-1 py-1 rounded text-left w-full"
               :class="{'bg-sky-500 text-white': selectSpecies === val}">
               {{ val }}
-            </button>
-          </div>
-          <!-- Page navigation — only shown for paged metrics with more than one page -->
-          <div v-if="isPaged && totalPages > 1"
-            class="flex items-center justify-between mt-1 pt-1 border-t border-gray-200 flex-shrink-0">
-            <button
-              @click="selectPage = Math.max(0, selectPage - 1)"
-              :disabled="selectPage === 0"
-              class="px-2 py-0.5 text-[0.65rem] rounded bg-white border border-gray-300 disabled:opacity-30 cursor-pointer">
-              ←
-            </button>
-            <span class="text-[0.6rem] text-gray-500">
-              {{ selectPage + 1 }}&thinsp;/&thinsp;{{ totalPages }}
-            </span>
-            <button
-              @click="selectPage = Math.min(totalPages - 1, selectPage + 1)"
-              :disabled="selectPage === totalPages - 1"
-              class="px-2 py-0.5 text-[0.65rem] rounded bg-white border border-gray-300 disabled:opacity-30 cursor-pointer">
-              →
             </button>
           </div>
         </div>
