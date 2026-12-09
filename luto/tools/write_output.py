@@ -169,10 +169,17 @@ def save_layers(
     for a layer with no such value, and for the layers `codes` names (they hold category codes, a mosaic: the
     dominant land use / option of each cell, not values).
 
+    No layer at all (a year with nothing to map: no transition, no adoption, the base year's change): the file holds
+    one all-'ALL' zero layer, so every year has its file and the report finds the 'ALL' combo (J13, 2026-12-09:
+    concatenating no blocks raised in write_ghg's transition map of a year without transition emissions).
+
     The layers are held sparse as they come (their non-zero cells, int32, and values, float32: 8 bytes a value, not
     4 bytes a cell), then the file is written once, SAVE_LAYERS_BATCH dense layers at a time (2026-12-08: the former
     part files joined at the end wrote a large file twice and read it back once; for the GBF item files that was 2/3
     of the writer's time)."""
+    if len(layer_index) == 0:
+        layer_index = pd.MultiIndex.from_tuples([('ALL',) * layer_index.nlevels], names=layer_index.names)
+        layers = [np.zeros(n_cells, np.float32)]
     held = []
     value_range = np.full((len(layer_index), 2), np.nan, dtype=np.float32)
     for row, (label, values) in enumerate(zip(layer_index, layers, strict=True)):
@@ -213,19 +220,10 @@ def save_csv(df, rename_map, filepath):
 
 
 def save_australia_layers(data: Data, values: entries.Entries, table: pd.DataFrame, nc_path: Path) -> None:
-    """The map file of `values`: a layer for each (dims) of the table's AUSTRALIA rows (entries.australia_layers), or
-    one all-'ALL' zero layer when the table has none (the base year: no change, no transition)."""
-    dims = list(values.labels)
-    valid = entries.australia_layers(table, dims)
-    if valid.empty:
-        save_layers(
-            pd.MultiIndex.from_tuples([tuple(['ALL'] * len(dims))], names=dims),
-            [np.zeros(data.NCELLS, np.float32)],
-            data.NCELLS,
-            nc_path,
-        )
-    else:
-        save_layers(valid, entries.layers(values, valid, data.NCELLS), data.NCELLS, nc_path)
+    """The map file of `values`: a layer for each (dims) of the table's AUSTRALIA rows (entries.australia_layers); a
+    table with none gets save_layers' all-'ALL' zero layer (the base year: no change, no transition)."""
+    valid = entries.australia_layers(table, list(values.labels))
+    save_layers(valid, entries.layers(values, valid, data.NCELLS), data.NCELLS, nc_path)
 
 
 def save_flow_table_and_layers(
