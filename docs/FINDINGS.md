@@ -19,15 +19,18 @@ Entries are in **descending date order** (newest first).
   `multiprocessing` backend with the start method set to fork for the write (Python 3.14's default, forkserver,
   does not share it; joblib 1.6 ignores `parallel_config(context=...)`); on Windows (no fork) each task carries
   `data` to a loky worker as before.
-- **Measured (Aquila, Brett's RES1 run, 32 years, budget 500 GB):**
+- **Measured (Brett's RES1 run, 32 years):**
 
-  | write_data | time | peak in use |
-  |---|---|---|
-  | loky, `data` pickled per task (Deakin, J15) | 4 h 39 min | 947 GB |
-  | one forked worker per year, ~8 years at once | 126 min | 455 GB |
-  | **the tiers, workers forked** | **82.5 min** | **536 GB** |
+  | write_data | machine | GBF3, GBF8 species | time | peak in use |
+  |---|---|---|---|---|
+  | loky, `data` pickled per task (J15) | Deakin, budget 860 GB | written | 4 h 39 min | 947 GB |
+  | one forked worker per year, ~8 years at once | Aquila | not written | 126 min | 455 GB |
+  | **the tiers, workers forked** | Aquila, budget 500 GB | not written | **82.5 min** | **536 GB** |
 
-  The two forked writes give the same bytes in all 3,769 files. The peak is 7 % over the budget: the economics
+  Only the two Aquila rows are a like-for-like comparison: the same machine, the same work, the same bytes in all
+  3,769 files. J15 ran on another machine and wrote two families the Aquila runs did not (the local input holds no
+  GBF3 target, and the test left the GBF8 species out), so 4 h 39 min → 82.5 min mixes the hand-over saved with that
+  work and the machine; the hand-over alone is the ~17–20 s a task J15 spent pickling, one task after another. The peak is 7 % over the budget: the economics
   writer's table peak (51 GB) is below what it takes (53 GB), and each forked worker adds its page tables for
   the shared `Data` (~0.25 GB at RES1).
 - **A failing task must not hang the write.** The `multiprocessing` pool rebuilds a worker's exception in the parent;
