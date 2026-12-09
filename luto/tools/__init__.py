@@ -405,48 +405,30 @@ class LogToFile:
             
 
 def log_memory_usage(output_dir=settings.OUTPUT_DIR, mode='a', interval=1, stop_event=None):
-    '''
-    Log the memory usage of the current process to a file with enhanced accuracy.
-    Parameters
-        output_dir (str): The directory to save the memory log file.
-        mode (str): The mode to open the file. Default is 'a' (append).
-        interval (int): The interval in seconds to log the memory usage.
-    '''
-    
+    """Log the memory in use by this process and its children to <output_dir>/RES_<RESFACTOR>_mem_log.txt, one line
+    ("time<TAB>GB") every `interval` seconds until `stop_event` is set.
+
+    Each process counts its share of the memory it maps: on Linux its PSS, where a page shared by k processes counts
+    1/k in each, so the parent's `Data`, which forked writers share, is counted once in the sum (the sum of RSS counts it
+    once per process: 963 GB logged for 245 GB in use, write_data forked at RES1, docs/FINDINGS.md, 20261209); on
+    any other system (Windows, macOS: no PSS) its RSS, as before, high by the pages processes share (an array joblib
+    memory-maps for its workers counts in every worker that touched it).
+    """
+    def in_use(process):
+        if sys.platform.startswith('linux'):
+            return process.memory_full_info().pss
+        return process.memory_info().rss
+
     with open(f'{output_dir}/RES_{settings.RESFACTOR}_mem_log.txt', mode=mode) as file:
         while not stop_event.is_set():
-            timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            process = psutil.Process(os.getpid())
-            
-            # Get working set memory (most accurate) - ensure consistency across all processes
-            memory_info = process.memory_info()
-            
-            # Check if working set is available on this system
-            has_wset = hasattr(memory_info, 'wset')
-            
-            if has_wset:
-                wset_memory = memory_info.wset
-            else:
-                wset_memory = memory_info.rss
-            
-            # Include child processes using the SAME metric type
-            children = process.children(recursive=True)
-            if children:
-                for child in children:
-                    try:
-                        child_memory_info = child.memory_info()
-                        if has_wset and hasattr(child_memory_info, 'wset'):
-                            wset_memory += child_memory_info.wset
-                        else:
-                            # Use RSS for consistency if wset not available
-                            wset_memory += child_memory_info.rss
-                    except (psutil.NoSuchProcess, psutil.AccessDenied):
-                        continue
-            
-            # Write working set memory info (most accurate)
-            wset_gb = wset_memory / (1024 * 1024 * 1024)
-
-            file.write(f'{timestamp}\t{wset_gb:.3f}\n')
+            process = psutil.Process()
+            total = in_use(process)
+            for child in process.children(recursive=True):
+                try:
+                    total += in_use(child)
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue                  # a child that ended (or cannot be read) since it was listed
+            file.write(f"{datetime.now():%Y-%m-%d %H:%M:%S}\t{total / 1024 ** 3:.3f}\n")
             file.flush()
             time.sleep(interval)
 
