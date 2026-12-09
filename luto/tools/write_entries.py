@@ -123,7 +123,7 @@ def am_shares(data: Data, yr_cal: int) -> Entries:
     """Every non-zero ag-management share (am, lm, lu) of the solution, as stored (no threshold: see `ag_shares`).
     An option's dvar holds its own land uses in the order of `data.AG_MAN_LU_DESC[option]`,
     or every ag land use (then its columns are read at those land uses)."""
-    parts = []
+    parts = [(np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, np.float32))]   # every option off: no entries
     ag_man_dvars = data.ag_man_dvars[yr_cal]                                  # read once: every read of a SparseYears builds the year's dense arrays
     for am_idx, (option, lu_names) in enumerate(data.AG_MAN_LU_DESC.items()):
         lu_codes = np.array([data.DESC2AGLU[lu] for lu in lu_names])

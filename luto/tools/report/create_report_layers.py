@@ -470,8 +470,9 @@ def get_map2json_items(
       <save_dir>/index.js         window["<var_prefix>__index"] = {items: {item: safe item}, dims: {category: [dims]}}
 
     files_by_category: {category ('Ag', 'Ag Mgt', 'Non-Ag', 'Sum'): the files_df of its map file in every year}; the
-    first level of a file's `layer` is the item. An item's layers are read (one layer at a time: the files are opened
-    lazily), packed (map2cells) and written before the next item's: memory is one item.
+    first level of a file's `layer` is the item. An item's layers are read and packed (map2cells) in the worker
+    threads, one layer per task, and its JS written before the next item's: memory is the workers' layers in flight
+    plus the item's packed leaves (an item can hold thousands of layers: read up front, they were tens of GB).
 
     min_layer_total: the display cut, as get_map2json's (a layer whose |Σ over cells| is at or below it is not shown,
     except the item's layer whose other labels are all 'ALL')."""
@@ -504,20 +505,28 @@ def get_map2json_items(
     items = sorted({item for _, _, _, by_item, _, _ in opened for item in by_item})
     if len({safe_key(item) for item in items}) != len(items):
         raise ValueError(f'{var_prefix}: two items share a file name (safe_key)')
+    def pack(category, year, data, position, sel, is_selected, real_area_1d):
+        """Read one layer and pack it, (hierarchy_tp, leaf); None for a layer under the display cut."""
+        values = np.asarray(data[position].values, dtype=np.float32)
+        if min_layer_total is not None and abs(np.nansum(values)) <= min_layer_total and set(sel.values()) != {'ALL'}:
+            return None
+        hierarchy_tp = (category, *rename_reorder_hierarchy(sel).values(), year)
+        return map2cells(
+            xr.DataArray(values, dims=('cell',), coords=is_selected), False, hierarchy_tp, float_magnitude, None, real_area_1d,
+        )
+
     for item in items:
-        tasks = []
-        for category, year, data, by_item, is_selected, real_area_1d in opened:
-            for position, sel in by_item.get(item, []):
-                values = np.asarray(data[position].values, dtype=np.float32)
-                if min_layer_total is not None and abs(np.nansum(values)) <= min_layer_total and set(sel.values()) != {'ALL'}:
-                    continue
-                hierarchy_tp = (category, *rename_reorder_hierarchy(sel).values(), year)
-                tasks.append(delayed(map2cells)(
-                    xr.DataArray(values, dims=('cell',), coords=is_selected), False, hierarchy_tp, float_magnitude, None, real_area_1d,
-                ))
+        tasks = (                                                   # a generator: Parallel reads it as workers free up
+            delayed(pack)(category, year, data, position, sel, is_selected, real_area_1d)
+            for category, year, data, by_item, is_selected, real_area_1d in opened
+            for position, sel in by_item.get(item, [])
+        )
         content: dict = {'tree': {}, 'layers': {}}
         combos: dict = {}
-        for hierarchy_tp, leaf in Parallel(n_jobs=workers, prefer='threads')(tasks):
+        for packed in Parallel(n_jobs=workers, prefer='threads', return_as='generator')(tasks):
+            if packed is None:
+                continue
+            hierarchy_tp, leaf = packed
             category, combo, year = hierarchy_tp[0], hierarchy_tp[1:-1], hierarchy_tp[-1]
             combos.setdefault(category, {})[combo] = None
             (
