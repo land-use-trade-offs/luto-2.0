@@ -3565,15 +3565,18 @@ def process_biodiversity_data(files, SAVE_DIR):
     
     
 
-    if settings.GBF8_TARGET != 'off':
+    # The GBF8 species scores as write_biodiversity_GBF8_scores_species wrote them: only for the species the run selects
+    # (Data.BIO_GBF8_SEL_SPECIES), so a run with GBF8_TARGET on and no species selected has none, and none is reported
+    filter_str = '''
+        category == "biodiversity" 
         
-        filter_str = '''
-            category == "biodiversity" 
-            
-            and base_name.str.contains("biodiversity_GBF8_species_scores")
-        '''.strip().replace('\n','')
-        
-        bio_paths = files.query(filter_str).reset_index(drop=True)
+        and base_name.str.contains("biodiversity_GBF8_species_scores")
+    '''.strip().replace('\n','')
+    gbf8_species_paths = files.query(filter_str).reset_index(drop=True)
+
+    if settings.GBF8_TARGET != 'off' and len(gbf8_species_paths) > 0:
+
+        bio_paths = gbf8_species_paths
         bio_df = _read_concat(bio_paths['path'], ignore_index=False)
         bio_df = bio_df.replace(RENAME_AM_NON_AG)\
             .infer_objects(copy=False)\
@@ -3703,6 +3706,7 @@ def process_biodiversity_data(files, SAVE_DIR):
         
         
     
+    if settings.GBF8_TARGET != 'off':
         # ---------------- (GBF8 GROUP)  ----------------
         bio_paths = files.query('base_name.str.contains("biodiversity_GBF8_groups_scores")')
         bio_df = _read_concat(bio_paths['path'], ignore_index=False)

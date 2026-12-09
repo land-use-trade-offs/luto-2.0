@@ -830,19 +830,23 @@ def save_report_layer(raw_data_dir: str):
     # GBF8
     if settings.GBF8_TARGET != 'off':
         gbf8_min_max = value_range(files_bio.query('base_name.str.startswith("xr_biodiversity_GBF8")'))
+
+        # The species maps write_biodiversity_GBF8_scores_species wrote, only for the species the run selects
+        # (Data.BIO_GBF8_SEL_SPECIES): a run with no species selected has none, and none is made; the group maps below are made either way
         gbf8_species_files = files_bio.query('base_name.str.startswith("xr_biodiversity_GBF8_species")')
-        get_map2json_items(
-            {
-                'Ag': gbf8_species_files.query('base_name == "xr_biodiversity_GBF8_species_ag"'),
-                'Ag Mgt': gbf8_species_files.query('base_name == "xr_biodiversity_GBF8_species_ag_management"'),
-                'Non-Ag': gbf8_species_files.query('base_name == "xr_biodiversity_GBF8_species_non_ag"'),
-            },
-            gbf8_min_max,
-            f'{SAVE_DIR}/map_layers/GBF8_SPECIES',
-            'map_bio_GBF8_SPECIES',
-            min_layer_total=1,                                                  # display cut: 1 ha
-        )
-        print('│   ├── Biodiversity GBF8 species layers saved (one file per species).')
+        if len(gbf8_species_files) > 0:
+            get_map2json_items(
+                {
+                    'Ag': gbf8_species_files.query('base_name == "xr_biodiversity_GBF8_species_ag"'),
+                    'Ag Mgt': gbf8_species_files.query('base_name == "xr_biodiversity_GBF8_species_ag_management"'),
+                    'Non-Ag': gbf8_species_files.query('base_name == "xr_biodiversity_GBF8_species_non_ag"'),
+                },
+                gbf8_min_max,
+                f'{SAVE_DIR}/map_layers/GBF8_SPECIES',
+                'map_bio_GBF8_SPECIES',
+                min_layer_total=1,                                                  # display cut: 1 ha
+            )
+            print('│   ├── Biodiversity GBF8 species layers saved (one file per species).')
 
         bio_GBF8_ag_group = files_bio.query('base_name == "xr_biodiversity_GBF8_groups_ag"')
         get_map2json(bio_GBF8_ag_group, None, gbf8_min_max, f'{SAVE_DIR}/map_layers/map_bio_GBF8_groups_Ag.js', min_layer_total=1)     # display cut: 1 ha
