@@ -284,7 +284,7 @@ def pack_file_layers(path: str, year: int, layers: list, per_ha: bool, min_layer
     """In a worker process: read and pack the given layers of one map file, {hierarchy_tp: leaf} (map2cells).
     layers: (sel, isInt, magnitude, legend_key, hierarchy_tp) each. A value layer whose |Σ over cells| is at or below
     min_layer_total is left out, unless its labels are all 'ALL' (get_map2json)."""
-    real_area_1d = read_real_area(year, Path(path).parent)
+    real_area_1d = read_real_area(year, Path(path).parent) if per_ha else None     # the input cache has no area file
     packed = {}
     with xr.open_dataset(path) as ds:
         xr_arr = cfxr.decode_compress_to_multi_index(ds, 'layer')['data']

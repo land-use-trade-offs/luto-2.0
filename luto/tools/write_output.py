@@ -1675,13 +1675,17 @@ def write_ghg(data: Data, yr_cal: int, path: str | Path) -> str:
         names=['lm', 'lu'],
     )
     at_lm_lu = dict(zip(lm_lu, entries.layer_entries(ag, lm_lu)))
-    sources = sorted({GHG_NAMES[source] for source, _, _ in ag_coefficients})
+    source_name = {                                                  # a stubble sheep source takes its livestock name: the
+        source: GHG_NAMES[source.removeprefix('STUBBLE_SHEEP_')]     # cereal land use says it is stubble sheep
+        for source, _, _ in ag_coefficients
+    }
+    sources = sorted(set(source_name.values()))
     parts = []                                                       # (lm, source, lu, cell, t CO2e) of each column
     for (source, lm, lu), coefficient in ag_coefficients.items():
         at = at_lm_lu[(lm, lu)]
         parts.append((
             ag.codes['lm'][at],
-            np.full(at.size, sources.index(GHG_NAMES[source])),
+            np.full(at.size, sources.index(source_name[source])),
             ag.codes['lu'][at],
             ag.cell[at],
             ag.value[at] * coefficient[ag.cell[at]],
@@ -2379,8 +2383,9 @@ def write_biodiversity_GBF3_NVIS_scores(data: Data, yr_cal: int, path: str | Pat
         'Agricultural Management': 'ag-man',
     }
 
-    def item_scores(item_idx: int) -> dict:
-        """The item's scores {Type: Entries} and {'Sum': Entries over Type}, the item the first dim."""
+    def item_scores(item_idx: int, batch: np.ndarray) -> dict:
+        """The item's scores {Type: Entries} and {'Sum': Entries over Type}, the item the first dim, labelled with the
+        batch's items only (a table over every item would grow with the square of their count)."""
         layer_r = data.block_mean(layers_all.sel({item: items[item_idx], **presence}).data.todense().astype(np.float32))
         layer_r = (np.where(data.SAVBURN_ELIGIBLE.values, layer_r * settings.BIO_CONTRIBUTION_LDS, layer_r) * data.REAL_AREA.values).astype(np.float32)
         cells = np.flatnonzero(layer_r)
@@ -2389,14 +2394,14 @@ def write_biodiversity_GBF3_NVIS_scores(data: Data, yr_cal: int, path: str | Pat
             at = entries.at_cells(part, index[type_name], cells)
             scored = entries.nonzero(at._replace(value=at.value * layer_r[at.cell]))
             scores[type_name] = entries.Entries(
-                labels={item: items, **scored.labels},
-                codes={item: np.full(scored.cell.size, item_idx), **scored.codes},
+                labels={item: [items[idx] for idx in batch], **scored.labels},
+                codes={item: np.full(scored.cell.size, item_idx - batch[0]), **scored.codes},
                 cell=scored.cell,
                 value=scored.value,
             )
         scores['Sum'] = entries.concat(*(
             entries.Entries(
-                labels={item: items, 'Type': list(sum_types.values())},
+                labels={item: [items[idx] for idx in batch], 'Type': list(sum_types.values())},
                 codes={item: scores[type_name].codes[item], 'Type': np.full(scores[type_name].cell.size, type_idx)},
                 cell=scores[type_name].cell,
                 value=scores[type_name].value,
@@ -2417,7 +2422,7 @@ def write_biodiversity_GBF3_NVIS_scores(data: Data, yr_cal: int, path: str | Pat
     layer_parts = {type_name: [] for type_name in file_parts}                # [(valid layers, their scores)] per batch
     batches = np.array_split(np.arange(len(items)), np.arange(10, len(items), 10))
     for batch in batches:
-        batch_scores = [item_scores(item_idx) for item_idx in batch]
+        batch_scores = [item_scores(item_idx, batch) for item_idx in batch]
         for type_name in file_parts:
             scores = entries.concat(*(item_score[type_name] for item_score in batch_scores))
             dims = [dim for dim in scores.labels if dim != item]
@@ -2591,8 +2596,9 @@ def write_biodiversity_GBF4_SNES_scores(data: Data, yr_cal: int, path: str | Pat
         'Agricultural Management': 'ag-man',
     }
 
-    def item_scores(item_idx: int) -> dict:
-        """The item's scores {Type: Entries} and {'Sum': Entries over Type}, the item the first dim."""
+    def item_scores(item_idx: int, batch: np.ndarray) -> dict:
+        """The item's scores {Type: Entries} and {'Sum': Entries over Type}, the item the first dim, labelled with the
+        batch's items only (a table over every item would grow with the square of their count)."""
         layer_r = data.block_mean(layers_all.sel({item: items[item_idx], **presence}).data.todense().astype(np.float32))
         layer_r = (np.where(data.SAVBURN_ELIGIBLE.values, layer_r * settings.BIO_CONTRIBUTION_LDS, layer_r) * data.REAL_AREA.values).astype(np.float32)
         cells = np.flatnonzero(layer_r)
@@ -2601,14 +2607,14 @@ def write_biodiversity_GBF4_SNES_scores(data: Data, yr_cal: int, path: str | Pat
             at = entries.at_cells(part, index[type_name], cells)
             scored = entries.nonzero(at._replace(value=at.value * layer_r[at.cell]))
             scores[type_name] = entries.Entries(
-                labels={item: items, **scored.labels},
-                codes={item: np.full(scored.cell.size, item_idx), **scored.codes},
+                labels={item: [items[idx] for idx in batch], **scored.labels},
+                codes={item: np.full(scored.cell.size, item_idx - batch[0]), **scored.codes},
                 cell=scored.cell,
                 value=scored.value,
             )
         scores['Sum'] = entries.concat(*(
             entries.Entries(
-                labels={item: items, 'Type': list(sum_types.values())},
+                labels={item: [items[idx] for idx in batch], 'Type': list(sum_types.values())},
                 codes={item: scores[type_name].codes[item], 'Type': np.full(scores[type_name].cell.size, type_idx)},
                 cell=scores[type_name].cell,
                 value=scores[type_name].value,
@@ -2629,7 +2635,7 @@ def write_biodiversity_GBF4_SNES_scores(data: Data, yr_cal: int, path: str | Pat
     layer_parts = {type_name: [] for type_name in file_parts}                # [(valid layers, their scores)] per batch
     batches = np.array_split(np.arange(len(items)), np.arange(10, len(items), 10))
     for batch in batches:
-        batch_scores = [item_scores(item_idx) for item_idx in batch]
+        batch_scores = [item_scores(item_idx, batch) for item_idx in batch]
         for type_name in file_parts:
             scores = entries.concat(*(item_score[type_name] for item_score in batch_scores))
             dims = [dim for dim in scores.labels if dim != item]
@@ -2803,8 +2809,9 @@ def write_biodiversity_GBF4_ECNES_scores(data: Data, yr_cal: int, path: str | Pa
         'Agricultural Management': 'ag-man',
     }
 
-    def item_scores(item_idx: int) -> dict:
-        """The item's scores {Type: Entries} and {'Sum': Entries over Type}, the item the first dim."""
+    def item_scores(item_idx: int, batch: np.ndarray) -> dict:
+        """The item's scores {Type: Entries} and {'Sum': Entries over Type}, the item the first dim, labelled with the
+        batch's items only (a table over every item would grow with the square of their count)."""
         layer_r = data.block_mean(layers_all.sel({item: items[item_idx], **presence}).data.todense().astype(np.float32))
         layer_r = (np.where(data.SAVBURN_ELIGIBLE.values, layer_r * settings.BIO_CONTRIBUTION_LDS, layer_r) * data.REAL_AREA.values).astype(np.float32)
         cells = np.flatnonzero(layer_r)
@@ -2813,14 +2820,14 @@ def write_biodiversity_GBF4_ECNES_scores(data: Data, yr_cal: int, path: str | Pa
             at = entries.at_cells(part, index[type_name], cells)
             scored = entries.nonzero(at._replace(value=at.value * layer_r[at.cell]))
             scores[type_name] = entries.Entries(
-                labels={item: items, **scored.labels},
-                codes={item: np.full(scored.cell.size, item_idx), **scored.codes},
+                labels={item: [items[idx] for idx in batch], **scored.labels},
+                codes={item: np.full(scored.cell.size, item_idx - batch[0]), **scored.codes},
                 cell=scored.cell,
                 value=scored.value,
             )
         scores['Sum'] = entries.concat(*(
             entries.Entries(
-                labels={item: items, 'Type': list(sum_types.values())},
+                labels={item: [items[idx] for idx in batch], 'Type': list(sum_types.values())},
                 codes={item: scores[type_name].codes[item], 'Type': np.full(scores[type_name].cell.size, type_idx)},
                 cell=scores[type_name].cell,
                 value=scores[type_name].value,
@@ -2841,7 +2848,7 @@ def write_biodiversity_GBF4_ECNES_scores(data: Data, yr_cal: int, path: str | Pa
     layer_parts = {type_name: [] for type_name in file_parts}                # [(valid layers, their scores)] per batch
     batches = np.array_split(np.arange(len(items)), np.arange(10, len(items), 10))
     for batch in batches:
-        batch_scores = [item_scores(item_idx) for item_idx in batch]
+        batch_scores = [item_scores(item_idx, batch) for item_idx in batch]
         for type_name in file_parts:
             scores = entries.concat(*(item_score[type_name] for item_score in batch_scores))
             dims = [dim for dim in scores.labels if dim != item]
