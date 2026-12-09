@@ -21,6 +21,8 @@
 
 import os
 import re
+import traceback
+import multiprocessing
 import json
 import shutil
 import threading
@@ -36,7 +38,7 @@ import geopandas as gpd
 
 from pathlib import Path
 from shapely.geometry import shape
-from joblib import Parallel, delayed
+from joblib import Parallel, delayed, parallel_config
 from collections import defaultdict
 from collections.abc import Iterable
 from itertools import chain
@@ -281,10 +283,38 @@ def write_outputs(data: Data):
 
 
 
+# The `data` write_data's workers read where the system can fork: set by write_data before it forks them, so every
+# worker shares it page for page with write_data's process instead of receiving a pickled copy per task (~17 s a task
+# at RES1, one task after another: docs/FINDINGS.md, 20261209).
+DATA_FOR_WORKERS = None
+
+
+def run_task(writer, data, yr_cal, path):
+    """A write task in a worker: `writer` for one year. `data` is None where the workers are forked (they read
+    DATA_FOR_WORKERS, shared with write_data), and the Data itself where they are not (Windows: pickled per task).
+    At module level so joblib sends the task by name (a function inside write_data could not be pickled).
+
+    An error comes back as a RuntimeError holding the worker's traceback as text: the multiprocessing pool cannot
+    rebuild some exceptions in the parent (one whose __init__ takes other arguments than its message), and then its
+    result thread dies and the write hangs without a word (docs/FINDINGS.md, 20261209)."""
+    try:
+        return writer(DATA_FOR_WORKERS if data is None else data, yr_cal, path)
+    except Exception:
+        worker_traceback = traceback.format_exc()
+    # raised outside the except block, so the original exception is not carried along as its context
+    raise RuntimeError(f'{writer.__name__} for year {yr_cal} failed:\n{worker_traceback}')
+
+
 def write_data(data: Data):
     """Write every solved year's outputs, the tasks run in tiers by their peak memory, heaviest first.
     See docs/FINDINGS.md, 20260521 (the tier scheduler), 20260722 (the write's peak memory).
+
+    Where the system can fork (Linux, macOS), the workers are forked (joblib's multiprocessing backend, the start method
+    set to fork while the write runs) after `data` is put in DATA_FOR_WORKERS, so they share it with this process.
+    Windows has no fork: there each task carries `data` to a loky worker, pickled, as before. See docs/FINDINGS.md,
+    20261209.
     """
+    global DATA_FOR_WORKERS
     # the solved years up to the last one stored (none in a run that solved no year), and the base year first when
     # settings.WRITE_BASE_YEAR is on
     solved = [yr for yr in settings.SIM_YEARS if data.last_year is not None and yr <= data.last_year]
@@ -304,30 +334,41 @@ def write_data(data: Data):
         """
         # Budget = TOTAL RAM (WRITE_REPORT_MAX_MEM_MB) minus the parent's resident `data` (measured
         # live, so it tracks year/RESFACTOR growth), divided per concurrent
-        # worker by its task working set + a fixed per-worker overhead (interpreter + libs + the
-        # unmapped bits of `data` pickled per worker, ~0.4 GB USS; does NOT scale with RESFACTOR).
+        # worker by its task working set + a fixed per-worker overhead (the forked worker's own pages and its page
+        # tables for the `data` it shares, ~0.25 GB at RES1).
         mem_mb_worker = 500
         mem_mb_data_obj = psutil.Process().memory_info().rss / 1024 ** 2
         mem_mb_budget = max(4096, settings.WRITE_REPORT_MAX_MEM_MB - mem_mb_data_obj)
         return min(max_workers, max(1, int(mem_mb_budget // (max(peak_mb, 1) + mem_mb_worker))))
 
-    # 1) DVars first — every other output reads the xr_dvar_*.nc files these write.
-    dvar_tasks = [delayed(write_dvar_and_mosaic_map)(data, yr, p) for yr, p in zip(years, paths)]
-    n_jobs = min(get_n_jobs(WRITE_FUNC_PEAK_MB['write_dvar_and_mosaic_map']), len(dvar_tasks))
-    for message in Parallel(n_jobs=n_jobs, return_as='generator_unordered')(dvar_tasks):
-        print(message, flush=True)
+    can_fork = 'fork' in multiprocessing.get_all_start_methods()
+    task_data = None if can_fork else data
+    DATA_FOR_WORKERS = data if can_fork else None
+    start_method = multiprocessing.get_start_method()
+    if can_fork:
+        multiprocessing.set_start_method('fork', force=True)
+    try:
+        with parallel_config(backend='multiprocessing' if can_fork else 'loky'):
+            # 1) DVars first — every other output reads the xr_dvar_*.nc files these write.
+            dvar_tasks = [delayed(run_task)(write_dvar_and_mosaic_map, task_data, yr, p) for yr, p in zip(years, paths)]
+            n_jobs = min(get_n_jobs(WRITE_FUNC_PEAK_MB['write_dvar_and_mosaic_map']), len(dvar_tasks))
+            for message in Parallel(n_jobs=n_jobs)(dvar_tasks):
+                print(message, flush=True)
 
-    # 2) All remaining tasks, grouped by per-task peak memory and run heaviest-tier-first (fewest
-    #    workers). n_jobs is re-derived per tier so late tiers see the parent's current RSS.
-    tasks_by_peak = defaultdict(list)
-    for yr, p in zip(years, paths):
-        for task, peak_mb in write_output_single_year(data, yr, p):
-            tasks_by_peak[peak_mb].append(task)
-    for peak_mb in sorted(tasks_by_peak, reverse=True):
-        tasks = tasks_by_peak[peak_mb]
-        n_jobs = min(get_n_jobs(peak_mb), len(tasks))
-        for message in Parallel(n_jobs=n_jobs, return_as='generator_unordered')(tasks):
-            print(message, flush=True)
+            # 2) All remaining tasks, grouped by per-task peak memory and run heaviest-tier-first (fewest
+            #    workers). n_jobs is re-derived per tier so late tiers see the parent's current RSS.
+            tasks_by_peak = defaultdict(list)
+            for yr, p in zip(years, paths):
+                for task, peak_mb in write_output_single_year(task_data, yr, p):
+                    tasks_by_peak[peak_mb].append(task)
+            for peak_mb in sorted(tasks_by_peak, reverse=True):
+                tasks = tasks_by_peak[peak_mb]
+                n_jobs = min(get_n_jobs(peak_mb), len(tasks))
+                for message in Parallel(n_jobs=n_jobs)(tasks):
+                    print(message, flush=True)
+    finally:
+        multiprocessing.set_start_method(start_method, force=True)
+        DATA_FOR_WORKERS = None
 
 
 def write_settings(path):
@@ -359,7 +400,7 @@ def create_report(data: Data):
 
 
 
-def write_output_single_year(data: Data, yr_cal, path_yr):
+def write_output_single_year(task_data, yr_cal, path_yr):
     """Return list of (delayed_task, peak_delta_mb) for a single year.
 
     peak_delta_mb values come from WRITE_FUNC_PEAK_MB (peak_mb_RES1, measured at RESFACTOR 1,
@@ -373,23 +414,23 @@ def write_output_single_year(data: Data, yr_cal, path_yr):
 
     P = WRITE_FUNC_PEAK_MB
     return [
-        (delayed(write_dvar_area)(data, yr_cal, path_yr),                           P['write_dvar_area']),
-        (delayed(write_crosstab)(data, yr_cal, path_yr),                            P['write_crosstab']),
-        (delayed(write_ghg)(data, yr_cal, path_yr),                                 P['write_ghg']),
-        (delayed(write_water)(data, yr_cal, path_yr),                               P['write_water']),
-        (delayed(write_quantity)(data, yr_cal, path_yr),                            P['write_quantity']),
-        (delayed(write_economics)(data, yr_cal, path_yr),                           P['write_economics']),
-        (delayed(write_transition_nonag2ag)(data, yr_cal, path_yr),                 P['write_transition_nonag2ag']),
-        (delayed(write_transition_ag2ag)(data, yr_cal, path_yr),                    P['write_transition_ag2ag']),
-        (delayed(write_transition_ag2nonag)(data, yr_cal, path_yr),                 P['write_transition_ag2nonag']),
-        (delayed(write_renewable_production)(data, yr_cal, path_yr),                P['write_renewable_production']),
-        (delayed(write_biodiversity_quality_scores)(data, yr_cal, path_yr),         P['write_biodiversity_quality_scores']),
-        (delayed(write_biodiversity_GBF2_scores)(data, yr_cal, path_yr),            P['write_biodiversity_GBF2_scores']),
-        (delayed(write_biodiversity_GBF3_NVIS_scores)(data, yr_cal, path_yr),       P['write_biodiversity_GBF3_NVIS_scores']),
-        (delayed(write_biodiversity_GBF4_SNES_scores)(data, yr_cal, path_yr),       P['write_biodiversity_GBF4_SNES_scores']),
-        (delayed(write_biodiversity_GBF4_ECNES_scores)(data, yr_cal, path_yr),      P['write_biodiversity_GBF4_ECNES_scores']),
-        (delayed(write_biodiversity_GBF8_scores_groups)(data, yr_cal, path_yr),     P['write_biodiversity_GBF8_scores_groups']),
-        (delayed(write_biodiversity_GBF8_scores_species)(data, yr_cal, path_yr),    P['write_biodiversity_GBF8_scores_species']),
+        (delayed(run_task)(write_dvar_area, task_data, yr_cal, path_yr),                           P['write_dvar_area']),
+        (delayed(run_task)(write_crosstab, task_data, yr_cal, path_yr),                            P['write_crosstab']),
+        (delayed(run_task)(write_ghg, task_data, yr_cal, path_yr),                                 P['write_ghg']),
+        (delayed(run_task)(write_water, task_data, yr_cal, path_yr),                               P['write_water']),
+        (delayed(run_task)(write_quantity, task_data, yr_cal, path_yr),                            P['write_quantity']),
+        (delayed(run_task)(write_economics, task_data, yr_cal, path_yr),                           P['write_economics']),
+        (delayed(run_task)(write_transition_nonag2ag, task_data, yr_cal, path_yr),                 P['write_transition_nonag2ag']),
+        (delayed(run_task)(write_transition_ag2ag, task_data, yr_cal, path_yr),                    P['write_transition_ag2ag']),
+        (delayed(run_task)(write_transition_ag2nonag, task_data, yr_cal, path_yr),                 P['write_transition_ag2nonag']),
+        (delayed(run_task)(write_renewable_production, task_data, yr_cal, path_yr),                P['write_renewable_production']),
+        (delayed(run_task)(write_biodiversity_quality_scores, task_data, yr_cal, path_yr),         P['write_biodiversity_quality_scores']),
+        (delayed(run_task)(write_biodiversity_GBF2_scores, task_data, yr_cal, path_yr),            P['write_biodiversity_GBF2_scores']),
+        (delayed(run_task)(write_biodiversity_GBF3_NVIS_scores, task_data, yr_cal, path_yr),       P['write_biodiversity_GBF3_NVIS_scores']),
+        (delayed(run_task)(write_biodiversity_GBF4_SNES_scores, task_data, yr_cal, path_yr),       P['write_biodiversity_GBF4_SNES_scores']),
+        (delayed(run_task)(write_biodiversity_GBF4_ECNES_scores, task_data, yr_cal, path_yr),      P['write_biodiversity_GBF4_ECNES_scores']),
+        (delayed(run_task)(write_biodiversity_GBF8_scores_groups, task_data, yr_cal, path_yr),     P['write_biodiversity_GBF8_scores_groups']),
+        (delayed(run_task)(write_biodiversity_GBF8_scores_species, task_data, yr_cal, path_yr),    P['write_biodiversity_GBF8_scores_species']),
     ]
 
 
