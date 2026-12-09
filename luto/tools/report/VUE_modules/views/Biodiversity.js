@@ -270,12 +270,22 @@ window.BiodiversityView = {
     }
 
     // An item's map and chart files; only the last item asked for is kept (a slow file can land
-    // after the user has picked another).
-    async function loadItem(item) {
+    // after the user has picked another). One load per item: a second call for an item still loading
+    // (ensureIndexLoaded and the selectSpecies watcher both ask) waits on the first, which alone reads
+    // the files' globals before deleting them.
+    const itemLoads = new Map();                                       // key -> the load in flight
+    function loadItem(item) {
       const metric = selectMetric.value;
       const key = `${metric}||${item}`;
       latestItem = key;
-      if (loadedItem === key) return;
+      if (loadedItem === key) return Promise.resolve();
+      if (!itemLoads.has(key)) {
+        itemLoads.set(key, readItem(metric, item, key).finally(() => itemLoads.delete(key)));
+      }
+      return itemLoads.get(key);
+    }
+
+    async function readItem(metric, item, key) {
       const mapEntry = mapRegister[metric].items;
       const chartEntry = chartRegister[metric].items;
       const fileName = window[mapEntry.indexName].items[item];
