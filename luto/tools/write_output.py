@@ -374,10 +374,11 @@ def write_data(data: Data):
 def write_settings(path):
     pattern = re.compile(r"^(\s*[A-Z].*?)\s*=")
     all_settings = {name: value for name, value in vars(settings).items() if name.isupper()}
-    with open('luto/settings.py') as f:
+    # utf-8 written out: settings.py holds non-ASCII text (—, →, ≥), and Windows reads a file as cp1252 by default
+    with open('luto/settings.py', encoding='utf-8') as f:
         order = [m[1].strip() for line in f if (m := pattern.match(line))]
         ordered = {k: all_settings[k] for k in order if k in all_settings}
-    with open(Path(path) / 'model_run_settings.txt', 'w') as f:
+    with open(Path(path) / 'model_run_settings.txt', 'w', encoding='utf-8') as f:
         f.writelines(f'{k}:{v}\n' for k, v in ordered.items())
 
 
