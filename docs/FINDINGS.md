@@ -5,6 +5,41 @@ Entries are in **descending date order** (newest first).
 
 ---
 
+## 20261210 — the dashboard's video guide lives in a GitHub release asset, not in the repo; it plays from there in the report
+
+### TL;DR
+
+- **Not in `VUE_modules/assets`.** `write_output.py` copies all of `luto/tools/report/VUE_modules` into every run's
+  `DATA_REPORT` (`shutil.copytree`), so a video there is copied into every run and every uploaded report. And git
+  keeps every version of a binary whole and for good: each re-recorded video would add its full size to the history.
+  `git rm --cached` does not help: it only stops tracking the file from the next commit, every earlier commit still
+  holds it; taking it out means rewriting the history (new hashes, every clone redone, open PRs broken).
+- **A release asset can be replaced with no trace in git.** Pre-release `dashboard-video` on
+  land-use-trade-offs/luto-2.0 (`--latest=false`, so v2.4-beta stays Latest), asset `luto_dashboard_guide_av1.mp4`.
+  Update: `gh release upload dashboard-video <file> --clobber` (same link).
+- **It plays in the report.** The link
+  `https://github.com/land-use-trade-offs/luto-2.0/releases/download/dashboard-video/luto_dashboard_guide_av1.mp4`
+  redirects (302) to a signed download sent as `application/octet-stream`, attachment, with range requests (206).
+  A `<video>` element plays it all the same: Chromium 159, the element added to a published report page
+  (origin reports.jinzhugigi.org): metadata 333.99 s 1920×1080, video and audio decoded, a seek to 200 s plays on.
+  Not tested: Firefox; Safari decodes AV1 only on recent Apple hardware (M3 Macs, iPhone 15 Pro on).
+- **How small:** the dashboard is screenshots, so AV1 compresses it hard. A 5 min 34 s tour at 1920×1080:
+
+  | encode | size | small text |
+  |---|---|---|
+  | H.264 CRF 22, voice AAC 96 kbps | 50.5 MB | reference |
+  | AV1 CRF 36, keyframe every 10 s, voice 96 kbps | 35.3 MB | as the reference |
+  | AV1 CRF 42 / 46, keyframe every 10 s (no sound) | 24.2 / 19.2 MB | as the reference (SSIM 0.997 / 0.996 to it) |
+  | **AV1 CRF 46, keyframe every 40 s, voice AAC 48 kbps mono** | **17.7 MB** | as the reference in a crop of card text |
+  | AV1 720p CRF 38 (no sound) | 15.7 MB | visibly softer (SSIM 0.962) |
+
+- **Size of the repo, for the record:** the history holds 66.5 MB in 9,265 blobs over 3,129 commits; the largest is a
+  16.4 MB PDF (`docs/LUTO_29_4_Version 4_compressed.pdf`, added 2025-05-15, no longer in the tree but in every
+  branch's history), then four versions of `luto/tools/report/Assests|Assets/basemap.tif` (8.3 MB). `git gc` packs the
+  loose objects locally and changes no history; rewriting the history for ~20 MB is not worth it.
+
+---
+
 ## 20261209 — write_data forks its workers: `data` shared, not pickled per task; a RES1 write in 82.5 min; the memory log counts PSS
 
 ### TL;DR
