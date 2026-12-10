@@ -5,6 +5,130 @@ Entries are in **descending date order** (newest first). Each entry stands on it
 
 ---
 
+## 20261207 — take pandas out of the economics and the write, step by step
+
+### TL;DR
+
+The economics modules build every coefficient as a pandas DataFrame (cell x (lu, lm, source) columns) and reduce it
+with `pd.concat`, `.T` and `groupby(...).sum()`. Each of those copies the whole table: at RES1 the ag cost table is
+~10 GB, and `get_cost_matrices` held its two land managements, their concat and its transpose at once (+27 GB). The
+first step is done (sparse write branch, 2026-12-07): `get_rev_matrices` / `get_cost_matrices` sum each (lm, lu)'s
+sources in numpy, one land management at a time, straight into the (m, r, j) array. Jinzhu accepts the float noise
+this brings (~1e-9: pandas' groupby sums with Kahan compensation, numpy does not). To do, one function at a time,
+each with a RES1 check against the pandas version (difference, time, peak memory):
+
+1. the other `groupby` / `concat` reductions of the economics modules: `ghg.get_ghg_matrices`,
+   `non_agricultural/ghg.py`, `water.py`, the remaining `pd.concat` in `revenue.py` / `cost.py`;
+2. the per-land-use builders (`get_rev`, `get_cost`, `get_ghg`, ...) returning arrays with their source labels beside
+   them, in place of DataFrames, so no reader needs pandas to slice them;
+3. the write: `write_output.py` (~240 pandas uses) — tables become pandas only at `save_csv`;
+4. `data.py` last: its inputs are read with pandas (CSV / HDF), which stays at the read line.
+
+### Rules
+
+- A change that moves numbers by float noise only is accepted; state the measured size in the commit.
+- Readability first: a numpy loop over labelled columns is fine where it is clearer than a vectorised trick.
+
+---
+
+## 20261207 — what to take from Biarri's 2023 column generation: price the grouped solution, then split only where it pays
+
+### TL;DR
+
+Cell grouping (`CELL_GROUPING`, `solvers/aggregate.py`) solves once on blobs and keeps the answer: feasible for the full
+model, but how much objective it gives up is not known for any year. Biarri's 2023 solver (branch
+`origin/column_generation`, `luto/solvers/solve_column_generation.py`, written for LUTO 2.0.1) closed that gap by
+iterating: solve on clusters, price every cell with the duals, split the clusters whose cells want out, solve again.
+Its code cannot be reused: the cluster logic is written into each of the three constraint families LUTO had then.
+Its idea can, as one layer outside `aggregate.py`, because the model is now one table. To do, in this order:
+
+1. **The bound (measure first).** After a grouped solve, one sparse product gives an upper bound on what the grouping
+   lost. Compute it for solved grouped years before deciding anything else.
+2. **Targeted splits.** Split only the blobs holding columns that want to leave the blob's shared share.
+3. **Coarse first.** A looser `CELL_GROUPING_TOLERANCE`, refined by 1 and 2 until the bound is under a set gap.
+
+### What Biarri's solver did (2023, LUTO 2.0.1: land, demand and water rows; no non-ag, ag management, arcs, GHG or GBF)
+
+- Initial clusters: cells with the same set of allowed dry / irrigated land uses (so every cluster stays feasible),
+  cut by cell index into chunks of at most `CLUSTER_SIZE` = 1,000 cells. Cells were not grouped by how alike their
+  coefficients are.
+- Each round: solve the cluster LP; read the duals of the land, demand and water rows; compute every cell's reduced
+  cost (`_get_reduced_costs_of_cells`); split the clusters holding a cell with a reduced cost beyond 1e-6
+  (`_make_new_clusters_from_reduced_costs`, also by land use: `_split_cluster_based_on_land_use`); stop when no cell
+  prices out or the objective stalls for 20 rounds; dissolve the remaining small clusters at the end.
+- So it converged towards the full model's optimum, at the price of one full solve per round (single-threaded,
+  NumericFocus 3).
+- Its sister branch `origin/Clustering` (2023-10) hashed per-cell inputs and solved one representative cell per
+  cluster: wrong when cell areas differ (see the 20261102 entry 'cell clustering').
+
+### Why it could not be maintained, and why the idea now costs little
+
+- Every constraint family had its own cluster version (limits recomputed per cluster, `cells_to_data_group`, ...):
+  1,200 lines for three families. Each family added since (non-ag, ag management, arcs, GHG, GBF2–8, renewables) would
+  have needed one more. The branch stopped at 2.0.1.
+- Now the model is one column table, one row table and one CSR matrix. Grouping is two maps outside the families
+  (`row_matrix_grouped = row_map @ row_matrix @ col_map`, `x = col_map @ x_grouped`), and pricing a column is one
+  product over the full tables. A new family needs nothing here.
+
+### 1. The bound
+
+For maxprofit (max cᵀx, rows Ax ≤ / = / ≥ b, lb ≤ x ≤ ub) and any duals π of the right signs on the FULL rows
+(≥ 0 for ≤ rows, ≤ 0 for ≥ rows, free for = rows; mincost mirrors this), with x̄ = `col_map @ x_grouped`:
+
+```
+d        = c − Aᵀπ                                   (one sparse product over the full tables)
+z_full  ≤ πᵀb + Σᵢ max(dᵢ·lbᵢ, dᵢ·ubᵢ)              (Lagrangian bound, no other assumption)
+loss    ≤ that bound − cᵀx̄
+```
+
+- `c`, `A`, `b`, `lb`, `ub` are the full model's (`obj`, `row_matrix` with its row `scale`, `rows['rhs']`, the column
+  table), as built before grouping; `x̄` is what `post_solve` already receives.
+- **The open design point: duals of the per-cell rows.** A wide row (demand, GHG, water, GBF, renewables) stays one
+  row after grouping, so its π carries over. A per-cell row (`PER_CELL_FAMILIES`: node balance, source cap, ...) was
+  joined with the same-reading rows of its blob (`row_map` holds 1 / the number of rows joined), so only the joined
+  row has a dual. The natural spread is `π_full = row_mapᵀ π_grouped` (each joined row gets π / k); it reproduces the
+  grouped model's own reduced costs on the grouped columns. Any sign-feasible π gives a valid bound; a better spread
+  gives a tighter one (Zipkin chooses it per cluster by a small LP). Decide this first, then measure how tight the
+  bound is.
+- Use the duals of a solve that ended with crossover (grouping requires it): a vertex's duals. The model is highly
+  degenerate, so another vertex gives another bound; the bound stays valid.
+- Cheap enough to run every year and write beside `grouping_<year>.csv` (the bound, and the loss per blob).
+
+### 2. Targeted splits
+
+- A column with dᵢ > 0 below its ub (or dᵢ < 0 above its lb) wants to leave its blob's shared share. Split such a
+  blob into the cells that want out and the rest (by the sign of d, as Biarri split by reduced cost), regroup, solve.
+- Barrier has no warm start, so every round is a full grouped solve: split only the blobs whose share of the bound
+  is large, and stop when the bound falls under the target (e.g. 0.1 % of the objective), not after a fixed number of
+  rounds.
+
+### 3. Coarse first
+
+- Today one `CELL_GROUPING_TOLERANCE` is chosen up front and trusted. With 1 and 2, start looser (a smaller model,
+  a faster solve) and refine only where the bound says the grouping costs objective: precision with a guarantee
+  instead of a guess.
+
+### Questions it would answer that cannot be answered now
+
+- How much a year's grouping loses. Only scattered comparisons exist (measured 2026-12-06 on Paper 2 RES1 models, not
+  yet a FINDINGS entry): putting each column's lb in the grouping key (`84fe87a1`) raised the objective by +0.08 % to
+  +1.84 % in five years.
+- Which of two groupings of the same year is closer to the optimum when a GHG-binding year's objective depends on the
+  grouping (same measurements: SSP585 2045, two groupings of one full model at −77.8k and −114k).
+
+### Not to take
+
+Per-family cluster code; chunking cells by index; a fixed cluster-size cap; single-threaded solves; a stopping rule
+by objective stall.
+
+### Relation to other entries
+
+- 20261102 'cell clustering': the grouping design; its 'Error measurement' section names the Zipkin bound and
+  adaptive refinement. This entry makes them concrete for the grouping as built (`aggregate.py`, `row_map`,
+  `PER_CELL_FAMILIES`).
+
+---
+
 ## 20261130 — a fractional base state for 2020-21, from the 250 m national land-use map
 
 ### TL;DR
