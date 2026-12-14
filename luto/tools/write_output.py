@@ -1053,18 +1053,17 @@ def write_economics(data: Data, yr_cal: int, path: str | Path) -> str:
 
     # a renewable option's own terms: revenue, OPEX, CAPEX / gap on the share now and, subtracted, the share before
     cost_types = ['Operating Cost', 'Capital expenditure'] if renewables else ['Operating Cost']
+    # the price tables are read in the loop: Data loads them only when a renewable type is on
     renewable_terms = {
         'Utility Solar PV': (
             ag_revenue.get_utility_solar_pv_effect_r_mrj,
             ag_cost.get_utility_solar_pv_effect_c_mrj,
             ag_cost.get_utility_solar_pv_existing_cost_by_region,
-            data.SOLAR_PRICES,
         ),
         'Onshore Wind': (
             ag_revenue.get_onshore_wind_effect_r_mrj,
             ag_cost.get_onshore_wind_effect_c_mrj,
             ag_cost.get_onshore_wind_existing_cost_by_region,
-            data.WIND_PRICES,
         ),
     }
     own_revenue = np.zeros(am.cell.size, np.float32)
@@ -1073,7 +1072,8 @@ def write_economics(data: Data, yr_cal: int, path: str | Path) -> str:
     own_capex_pre = np.zeros(0 if am_pre is None else am_pre.cell.size, np.float32)
     existing_revenue, existing_opex, existing_capex = {}, {}, {}
     for option in renewables:
-        revenue_effect, cost_effect, existing_cost, prices = renewable_terms[option]
+        revenue_effect, cost_effect, existing_cost = renewable_terms[option]
+        prices = data.SOLAR_PRICES if option == 'Utility Solar PV' else data.WIND_PRICES
         own_revenue += entries.at_am_shares(data, am, {option: revenue_effect(data, ag_rev_mrj, yr_idx)})
         option_cost = cost_effect(data, ag_cost_mrj, yr_idx, aggregate=False)
         own_opex += entries.at_am_shares(data, am, {option: option_cost['opex']})
