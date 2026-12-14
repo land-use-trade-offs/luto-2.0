@@ -375,7 +375,7 @@ def write_settings(path):
     pattern = re.compile(r"^(\s*[A-Z].*?)\s*=")
     all_settings = {name: value for name, value in vars(settings).items() if name.isupper()}
     # utf-8 written out: settings.py holds non-ASCII text (—, →, ≥), and Windows reads a file as cp1252 by default
-    with open('luto/settings.py', encoding='utf-8') as f:
+    with open(settings.__file__, encoding='utf-8') as f:                   # the settings.py this run imported, wherever the cwd is
         order = [m[1].strip() for line in f if (m := pattern.match(line))]
         ordered = {k: all_settings[k] for k in order if k in all_settings}
     with open(Path(path) / 'model_run_settings.txt', 'w', encoding='utf-8') as f:
@@ -390,7 +390,7 @@ def create_report(data: Data):
     def _create_report():
         print('Creating report...', flush=True)
         print('├── Copying report template...', flush=True)
-        shutil.copytree('luto/tools/report/VUE_modules', f"{data.path}/DATA_REPORT", dirs_exist_ok=True)
+        shutil.copytree(Path(__file__).resolve().parent / 'report' / 'VUE_modules', f"{data.path}/DATA_REPORT", dirs_exist_ok=True)
         print('├── Creating chart data...', flush=True)
         save_report_data(data.path)
         print('├── Creating map data...', flush=True)

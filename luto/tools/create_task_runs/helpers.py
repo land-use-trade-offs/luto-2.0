@@ -106,6 +106,11 @@ def update_settings(settings_dict:dict, job_name:str):
         if not p.is_absolute():
             p = Path(LUTO_ROOT) / p
         settings_dict[key] = p.resolve().as_posix()
+    # A run writes into its own output/ folder, as the master writes into its own: an OUTPUT_DIR inside the master
+    # repository is written relative to it, and the run's settings.py anchors it to the run folder (write_settings)
+    output_dir = Path(settings_dict['OUTPUT_DIR'])
+    if output_dir.is_relative_to(LUTO_ROOT):
+        settings_dict['OUTPUT_DIR'] = output_dir.relative_to(LUTO_ROOT).as_posix()
     settings_dict['THREADS'] = settings_dict['NCPUS']
 
     return settings_dict
@@ -229,6 +234,13 @@ def write_settings(task_dir:str, settings_dict:dict):
                 file.write(f'{k}="{v}"\n')
             else:
                 file.write(f'{k}={v}\n')
+        # As in luto/settings.py: a relative directory is relative to the run folder (this copy of the repository)
+        file.write('\n'
+                   'import pathlib\n'
+                   '_repository = pathlib.Path(__file__).resolve().parents[1]\n'
+                   'INPUT_DIR = (_repository / INPUT_DIR).resolve().as_posix()\n'
+                   'OUTPUT_DIR = (_repository / OUTPUT_DIR).resolve().as_posix()\n'
+                   'RAW_DATA = (_repository / RAW_DATA).resolve().as_posix()\n')
         
                 
 def write_terminal_vars(task_dir:str, col:str, settings_dict:dict):
