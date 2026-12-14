@@ -80,7 +80,7 @@ def cache_last_call(function):
 def write_timestamp():
     timestamp = datetime.now().strftime('%Y_%m_%d__%H_%M_%S')
     timestamp_path = Path(settings.OUTPUT_DIR) / '.timestamp'
-        
+    timestamp_path.parent.mkdir(parents=True, exist_ok=True)     # a copy of luto/ alone has no output/ folder
     with open(timestamp_path, 'w') as f: f.write(timestamp)
     return timestamp
 
