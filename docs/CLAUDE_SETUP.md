@@ -122,7 +122,7 @@ Every constraint is hard by default: there are no soft / penalised options; the 
 - `BOUND_PROP_ON_IMPOSSIBLE`: `'stop'` (default: a year with an impossible row stops before the model is built — no solve could succeed) or `'solve'` (report it and solve anyway)
 
 ### Output Writing Configuration
-- `WRITE_REPORT_MAX_MEM_MB`: Max memory (MB) for report generation (default: `64 * 1024` = 65536). Parallel-write `n_jobs` is budgeted from this: `get_n_jobs(peak_mb)` subtracts the parent `Data` object's live RSS, then divides the remaining budget by each worker's `peak_mb + ~500 MB` overhead (true per-worker cost, not a plain floor-division).
+- `WRITE_REPORT_MAX_MEM_MB`: Max memory (MB) for report generation (default: `64 * 1024` = 65536). Parallel-write `n_jobs` is budgeted from this: `get_n_jobs(peak_mb)` subtracts the parent `Data` object's live RSS, then divides the remaining budget by each worker's `peak_mb + ~500 MB` overhead (true per-worker cost, not a plain floor-division). Where the system can fork (Linux, macOS) the workers are forked and share `data` with the parent (`DATA_FOR_WORKERS`, joblib's `multiprocessing` backend, start method fork for the write); on Windows each task pickles `data` to a loky worker (`docs/FINDINGS.md`, 20261209).
 - `WRITE_CHUNK_SIZE`: Chunk size for NetCDF writing (default: 4096)
 
 ### No-Go Areas & Regional Adoption

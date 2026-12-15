@@ -422,9 +422,115 @@ const HomeTabs = {
   `,
 };
 
+// The video guide: a pill over the top of the map opens a 6-minute guided tour of the dashboard, with its chapters.
+// The pill flashes until the guide is opened once; its × hides it until the page is loaded again.
+// The video is NOT in the report: it streams from a GitHub release asset (pre-release `dashboard-video` of
+// land-use-trade-offs/luto-2.0), so it is not copied into every run's report and its versions stay out of the git
+// history (docs/FINDINGS.md, 20261210). A new take replaces the asset (`gh release upload dashboard-video <file>
+// --clobber`, the same link); its chapter starts go into GUIDE_CHAPTERS (the first frame of each chapter card).
+const GUIDE_VIDEO = 'https://github.com/land-use-trade-offs/luto-2.0/releases/download/dashboard-video/luto_dashboard_guide_av1.mp4';
+const GUIDE_RELEASE = 'https://github.com/land-use-trade-offs/luto-2.0/releases/tag/dashboard-video';
+const GUIDE_CHAPTERS = [
+  { label: 'Welcome', start: 0 },
+  { label: '1 · Simulation and targets', start: 14.8 },
+  { label: '2 · Inputs and assumptions', start: 104.8 },
+  { label: '3 · The metric views', start: 195.6 },
+  { label: '4 · Settings and Log', start: 293.4 },
+];
+const HomeVideoGuide = {
+  name: 'HomeVideoGuide',
+  setup() {
+    const { ref, computed, onUnmounted } = Vue;
+    const open = ref(false);
+    const seen = ref(false);        // opened once: the pill stops flashing
+    const hidden = ref(false);      // the pill's ×: gone until the page is loaded again
+    const video = ref(null);
+    const time = ref(0);
+    const failed = ref(false);
+    // The video is AV1: a browser that cannot decode it (Safari before M3 / iPhone 15 Pro) gets the link instead
+    const playable = document.createElement('video').canPlayType('video/mp4; codecs="av01.0.08M.08"') !== '';
+    const chapterNow = computed(() => GUIDE_CHAPTERS.filter(chapter => chapter.start <= time.value + 0.5).length - 1);
+
+    const onKey = (event) => { if (event.key === 'Escape') close(); };
+    const show = () => {
+      open.value = true;
+      seen.value = true;
+      window.addEventListener('keydown', onKey);
+      if (playable) Vue.nextTick(() => video.value.play().catch(() => {}));   // a refused autoplay leaves the controls
+    };
+    const close = () => {
+      open.value = false;
+      window.removeEventListener('keydown', onKey);
+      if (video.value) video.value.pause();             // kept where it was: opening again goes on from there
+    };
+    const jump = (chapter) => {
+      video.value.currentTime = chapter.start;
+      video.value.play().catch(() => {});
+    };
+    onUnmounted(() => window.removeEventListener('keydown', onKey));
+
+    return {
+      GUIDE_VIDEO,
+      GUIDE_RELEASE,
+      GUIDE_CHAPTERS,
+      open,
+      seen,
+      hidden,
+      video,
+      time,
+      failed,
+      playable,
+      chapterNow,
+      show,
+      close,
+      jump,
+    };
+  },
+  template: /*html*/`
+    <div v-if="!hidden" class="absolute top-[24px] left-1/2 -translate-x-1/2 z-[110]">
+      <span v-if="!seen" class="absolute inset-0 rounded-full bg-sky-400 opacity-60 animate-ping pointer-events-none"></span>
+      <div class="relative flex items-center rounded-full bg-white border border-sky-500 shadow text-[0.85rem] text-sky-700">
+        <button @click="show" class="flex items-center gap-2 rounded-l-full pl-3.5 pr-2 py-1 hover:bg-sky-100">
+          <span class="text-[0.7rem]">▶</span>New here? Watch the 6-minute video guide
+        </button>
+        <button @click="hidden = true" class="rounded-r-full pl-1.5 pr-3 py-1 text-gray-400 hover:text-gray-700 hover:bg-sky-100" title="Hide the guide">✕</button>
+      </div>
+    </div>
+
+    <teleport to="body">
+      <div v-show="open" class="fixed inset-0 z-[5000] flex items-center justify-center bg-black/60" @click.self="close">
+        <div class="w-[min(90vw,calc((100vh-170px)*16/9))] rounded-[10px] bg-white shadow-2xl p-4 flex flex-col gap-3">
+          <div class="flex items-center">
+            <span class="text-[0.95rem] font-semibold text-[#1f1f1f]">The LUTO2 results dashboard: a guided tour</span>
+            <button @click="close" class="ml-auto w-7 h-7 rounded hover:bg-gray-100 text-gray-500 text-[1.1rem]" title="Close (Esc)">✕</button>
+          </div>
+
+          <video v-if="playable" ref="video" :src="GUIDE_VIDEO" controls preload="none"
+            class="w-full aspect-video rounded bg-black"
+            @timeupdate="time = $event.target.currentTime" @error="failed = true"></video>
+
+          <p v-if="!playable || failed" class="text-[0.8rem] text-gray-600">
+            {{ playable ? 'The video could not be loaded: it streams from GitHub, so it needs an internet connection.'
+                        : 'This browser cannot play the video (AV1): open the dashboard in Chrome, Edge or Firefox.' }}
+            It can also be downloaded from <a :href="GUIDE_RELEASE" target="_blank" class="text-sky-700 underline">GitHub</a>.
+          </p>
+
+          <div v-if="playable" class="flex flex-wrap gap-1">
+            <button v-for="(chapter, position) in GUIDE_CHAPTERS" :key="chapter.label" @click="jump(chapter)"
+              class="text-[0.8rem] px-2.5 py-1 rounded"
+              :class="position === chapterNow ? 'bg-sky-500 text-white' : 'bg-[#f1f3f5] text-[#1f1f1f] hover:bg-sky-100'">
+              {{ chapter.label }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </teleport>
+  `,
+};
+
 window.HomeView = {
   name: 'HomeView',
-  components: { HomeYearControl, HomeTabs, HomeTrendCharts, HomeBundleChart, HomeAssumptions, HomeTransitionMatrix, HomeTableBars },
+  components: { HomeYearControl, HomeTabs, HomeTrendCharts, HomeBundleChart, HomeAssumptions, HomeTransitionMatrix, HomeTableBars, HomeVideoGuide },
 
   setup() {
 
@@ -1781,6 +1887,9 @@ window.HomeView = {
         <div class="flex mr-4 gap-4 mb-4 mt-4 flex-row h-[calc(100vh-40px)] min-h-[620px]">
 
           <div class="relative flex-1 min-w-0 rounded-[10px] bg-white shadow-md overflow-hidden">
+
+            <!-- The video guide: a pill over the top of the map, the player over the page -->
+            <home-video-guide />
 
             <!-- Controls over the map's top-left corner, one row each: the year, the view, the region and the labels -->
             <div class="absolute top-[24px] left-[12px] z-[100] flex flex-col gap-3 pointer-events-none">

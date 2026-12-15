@@ -31,7 +31,7 @@ sys.stderr.reconfigure(encoding='utf-8')
 
 
 def patch_input_dir(input_dir: str):
-    settings_path = pathlib.Path('luto/settings.py')
+    settings_path = pathlib.Path(__file__).resolve().parent / 'luto' / 'settings.py'   # the run dir's own copy, beside this script
     new_dir = pathlib.Path(input_dir).as_posix()
     text = settings_path.read_text(encoding='utf-8')
 

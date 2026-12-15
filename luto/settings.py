@@ -38,6 +38,13 @@ INPUT_DIR = 'input'  # Folder of the model-ready input data, relative to the rep
 OUTPUT_DIR = 'output'  # Folder the runs are written to, one timestamped sub-folder per run.
 RAW_DATA = '../raw_data'  # Folder of the raw source data that dataprep.py turns into INPUT_DIR; not read during a run.
 
+# A relative directory is relative to the repository (the folder that holds luto/), never to the working directory
+import pathlib
+_repository = pathlib.Path(__file__).resolve().parents[1]
+INPUT_DIR = (_repository / INPUT_DIR).resolve().as_posix()
+OUTPUT_DIR = (_repository / OUTPUT_DIR).resolve().as_posix()
+RAW_DATA = (_repository / RAW_DATA).resolve().as_posix()
+
 # ---------------------------------------------------------------------------- #
 # Scenario parameters.                                                         #
 # ---------------------------------------------------------------------------- #

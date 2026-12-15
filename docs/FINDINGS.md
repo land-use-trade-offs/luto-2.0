@@ -5,6 +5,82 @@ Entries are in **descending date order** (newest first).
 
 ---
 
+## 20261210 — the dashboard's video guide lives in a GitHub release asset, not in the repo; it plays from there in the report
+
+### TL;DR
+
+- **Not in `VUE_modules/assets`.** `write_output.py` copies all of `luto/tools/report/VUE_modules` into every run's
+  `DATA_REPORT` (`shutil.copytree`), so a video there is copied into every run and every uploaded report. And git
+  keeps every version of a binary whole and for good: each re-recorded video would add its full size to the history.
+  `git rm --cached` does not help: it only stops tracking the file from the next commit, every earlier commit still
+  holds it; taking it out means rewriting the history (new hashes, every clone redone, open PRs broken).
+- **A release asset can be replaced with no trace in git.** Pre-release `dashboard-video` on
+  land-use-trade-offs/luto-2.0 (`--latest=false`, so v2.4-beta stays Latest), asset `luto_dashboard_guide_av1.mp4`.
+  Update: `gh release upload dashboard-video <file> --clobber` (same link).
+- **It plays in the report.** The link
+  `https://github.com/land-use-trade-offs/luto-2.0/releases/download/dashboard-video/luto_dashboard_guide_av1.mp4`
+  redirects (302) to a signed download sent as `application/octet-stream`, attachment, with range requests (206).
+  A `<video>` element plays it all the same: Chromium 159, the element added to a published report page
+  (origin reports.jinzhugigi.org): metadata 333.99 s 1920×1080, video and audio decoded, a seek to 200 s plays on.
+  Not tested: Firefox; Safari decodes AV1 only on recent Apple hardware (M3 Macs, iPhone 15 Pro on).
+- **How small:** the dashboard is screenshots, so AV1 compresses it hard. A 5 min 34 s tour at 1920×1080:
+
+  | encode | size | small text |
+  |---|---|---|
+  | H.264 CRF 22, voice AAC 96 kbps | 50.5 MB | reference |
+  | AV1 CRF 36, keyframe every 10 s, voice 96 kbps | 35.3 MB | as the reference |
+  | AV1 CRF 42 / 46, keyframe every 10 s (no sound) | 24.2 / 19.2 MB | as the reference (SSIM 0.997 / 0.996 to it) |
+  | **AV1 CRF 46, keyframe every 40 s, voice AAC 48 kbps mono** | **17.7 MB** | as the reference in a crop of card text |
+  | AV1 720p CRF 38 (no sound) | 15.7 MB | visibly softer (SSIM 0.962) |
+
+- **Size of the repo, for the record:** the history holds 66.5 MB in 9,265 blobs over 3,129 commits; the largest is a
+  16.4 MB PDF (`docs/LUTO_29_4_Version 4_compressed.pdf`, added 2025-05-15, no longer in the tree but in every
+  branch's history), then four versions of `luto/tools/report/Assests|Assets/basemap.tif` (8.3 MB). `git gc` packs the
+  loose objects locally and changes no history; rewriting the history for ~20 MB is not worth it.
+
+---
+
+## 20261209 — write_data forks its workers: `data` shared, not pickled per task; a RES1 write in 82.5 min; the memory log counts PSS
+
+### TL;DR
+
+- **The cost was the hand-over, not the writing.** Under joblib's default backend (loky) every write task pickles the
+  `Data` (93 GB at RES1) to its worker: ~17–20 s a task, and one task after another, so the 32-year write of Brett's
+  RES1 run took 4 h 39 min (Deakin, J15) with a peak of 947 GB. Forked workers read the parent's `Data` page for page
+  and never copy it (8 tasks on a toy: 0.9 s forked against 577 s pickled).
+- **The scheduler is unchanged:** the tiers of `write_data` (budget `WRITE_REPORT_MAX_MEM_MB` less the parent's
+  `Data`, divided by each writer's `peak_mb_RES1` + 0.5 GB a worker). Only how a worker gets `data` changed: where
+  the system can fork, `write_data` puts `data` in `DATA_FOR_WORKERS` and runs the tiers on joblib's
+  `multiprocessing` backend with the start method set to fork for the write (Python 3.14's default, forkserver,
+  does not share it; joblib 1.6 ignores `parallel_config(context=...)`); on Windows (no fork) each task carries
+  `data` to a loky worker as before.
+- **Measured (Brett's RES1 run, 32 years):**
+
+  | write_data | machine | GBF3, GBF8 species | time | peak in use |
+  |---|---|---|---|---|
+  | loky, `data` pickled per task (J15) | Deakin, budget 860 GB | written | 4 h 39 min | 947 GB |
+  | one forked worker per year, ~8 years at once | Aquila | not written | 126 min | 455 GB |
+  | **the tiers, workers forked** | Aquila, budget 500 GB | not written | **82.5 min** | **536 GB** |
+
+  Only the two Aquila rows are a like-for-like comparison: the same machine, the same work, the same bytes in all
+  3,769 files. J15 ran on another machine and wrote two families the Aquila runs did not (the local input holds no
+  GBF3 target, and the test left the GBF8 species out), so 4 h 39 min → 82.5 min mixes the hand-over saved with that
+  work and the machine; the hand-over alone is the ~17–20 s a task J15 spent pickling, one task after another. The peak is 7 % over the budget: the economics
+  writer's table peak (51 GB) is below what it takes (53 GB), and each forked worker adds its page tables for
+  the shared `Data` (~0.25 GB at RES1).
+- **A failing task must not hang the write.** The `multiprocessing` pool rebuilds a worker's exception in the parent;
+  one whose `__init__` takes other arguments than its message cannot be rebuilt, the pool's result thread dies and
+  the write waits for ever, without a word (loky raises `BrokenProcessPool` instead). `run_task` therefore turns any
+  error into a `RuntimeError` holding the worker's traceback as text, raised outside the `except` block (with
+  `raise ... from None` the original still travels as `__context__`, and the hang stays).
+- **The memory log over-counted forked workers.** `log_memory_usage` summed the RSS of the process and its children:
+  a page of `Data` shared by eight forked writers counted nine times (963 GB logged with 245 GB in use). It now sums
+  PSS on Linux (a page shared by k processes counts 1/k in each; a toy with a 4 GB array and four forked readers
+  logs 4.3 GB) and RSS elsewhere (Windows has no PSS: high, as before, by the arrays joblib memory-maps for its
+  workers).
+
+---
+
 ## 20261207 — the GPU route is cuOpt 26.10.1 alone, in two steps, then Gurobi's crossover; no year has failed both steps
 
 ### TL;DR
