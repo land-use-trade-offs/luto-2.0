@@ -78,9 +78,9 @@ DEMAND_REANCHOR_TO_BASE_YEAR = False
 # Productivity trend; 
 PRODUCTIVITY_TREND = 'BAU'           # 'BAU', 'LOW', 'MEDIUM', 'HIGH', 'VERY_HIGH'
 
-# Feedlot module, reads feedlot_coefficients.csv built in LUTO_INPUT_2026 (Xinhao_build/PROCESSED/Feedlot_coefficients)
-FEEDLOT_MODE = False
-FEEDLOT_LEVEL = 'Medium'            # feedlot share of beef cattle: 'Low', 'Medium', 'High', 'Very_High'
+# Feedlot module: 'off', or the level of the feedlot share of the beef herd, 'Low', 'Medium', 'High' or 'Very_High'.
+# Reads input/feedlot_coefficients.csv, copied from LUTO_INPUT_2026 Xinhao_build/PROCESSED/Feedlot_coefficients/.
+FEEDLOT_LEVEL = 'off'
 
 
 # Add CO2 fertilisation effects on agricultural production from GAEZ v4
