@@ -2574,9 +2574,16 @@ class Data:
         if yr_cal in self.DEMAND_ELASTICITY_MUL:
             return self.DEMAND_ELASTICITY_MUL[yr_cal]
 
-        # Get demand delta (0-based ratio)
-        demand_base_year = self.DEMAND_C.sel(year=self.YR_CAL_BASE)
-        demand_target_year = self.DEMAND_C.sel(year=yr_cal)
+        # Get demand delta (0-based ratio). With the feedlot module and FEEDLOT_PRICE_DEMAND 'total', the beef meat
+        # demand is the on-land demand plus the feedlot beef supplied off the land.
+        demand = self.DEMAND_C
+        if settings.FEEDLOT_LEVEL != 'off' and settings.FEEDLOT_PRICE_DEMAND == 'total':
+            demand = demand.copy()
+            demand.loc[{'Commodity': 'beef meat'}] = demand.sel(Commodity='beef meat') + self.FEEDLOT_BEEF
+        elif settings.FEEDLOT_LEVEL != 'off' and settings.FEEDLOT_PRICE_DEMAND != 'onland':
+            raise ValueError(f"FEEDLOT_PRICE_DEMAND must be 'onland' or 'total', not {settings.FEEDLOT_PRICE_DEMAND!r}")
+        demand_base_year = demand.sel(year=self.YR_CAL_BASE)
+        demand_target_year = demand.sel(year=yr_cal)
         delta_demand = (demand_target_year - demand_base_year) / demand_base_year
 
         # Early return when DYNAMIC_PRICE is off: the multiplier is 1, so the supply delta below — the target year's
