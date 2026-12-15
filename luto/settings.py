@@ -81,7 +81,7 @@ PRODUCTIVITY_TREND = 'BAU'           # 'BAU', 'LOW', 'MEDIUM', 'HIGH', 'VERY_HIG
 # Feedlot module: 'off', or the level of the feedlot share of the beef herd, 'Low', 'Medium', 'High' or 'Very_High'.
 # Reads input/feedlot_coefficients.csv, copied from LUTO_INPUT_2026 Xinhao_build/PROCESSED/Feedlot_coefficients/.
 FEEDLOT_LEVEL = 'off'
-FEEDLOT_PRICE_DEMAND = 'onland'    # With DYNAMIC_PRICE, the beef meat demand the price multiplier follows: 'onland', the
+FEEDLOT_PRICE_DEMAND = 'total'     # With DYNAMIC_PRICE, the beef meat demand the price multiplier follows: 'onland', the
                                     # demand the beef land uses meet (the feedlot beef lowers it, as for any on-land
                                     # commodity), or 'total', on-land plus feedlot beef (the feedlot leaves the beef price
                                     # as it is with the module off). The feed always counts as crop demand.
