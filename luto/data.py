@@ -497,30 +497,38 @@ class Data:
 
         # Feedlot module (settings.FEEDLOT_LEVEL). The weight cattle gain in feedlots grows on feed bought off the farm,
         # not on the beef land uses, so the beef meat it adds is supplied off the land, like the OFF_LAND_COMMODITIES.
-        # feedlot_coefficients.csv gives, for the base year, level and food demand setting of the run, three tables:
-        # the share of beef meat demand supplied off the land (TYPE beef_offland, by year), the extra crop feed per
-        # tonne of that beef (TYPE feed, crop commodity x year), and the feedlot-stage emissions per tonne of that beef
-        # (TYPE ghg, emission x year). They are applied to the demand and to the off-land emissions below.
+        # feedlot_gain_share.csv gives g(t), the share of beef that is feedlot carcass gain, for the level of the run.
+        # The base-year beef yields already contain the feedlot gain of the base year, so only the change moves off the
+        # land: (g(t) - g_base) / (1 - g_base), 0 up to the base year and never negative. feedlot_feed_ghg.csv gives, for
+        # the food demand setting of the run, the extra crop feed (TYPE feed, crop commodity x year) and the
+        # feedlot-stage emissions (TYPE ghg, emission x year) per tonne of feedlot carcass gain. They are applied to the
+        # demand and to the off-land emissions below.
         if settings.FEEDLOT_LEVEL != 'off':
-            if settings.FEEDLOT_LEVEL not in ('Low', 'Medium', 'High', 'Very_High'):
-                raise ValueError(f"FEEDLOT_LEVEL must be 'off', 'Low', 'Medium', 'High' or 'Very_High', not {settings.FEEDLOT_LEVEL!r}")
+            if settings.FEEDLOT_LEVEL not in ('Low', 'Medium', 'High'):
+                raise ValueError(f"FEEDLOT_LEVEL must be 'off', 'Low', 'Medium' or 'High', not {settings.FEEDLOT_LEVEL!r}")
             print(f"├── Loading feedlot coefficients ({settings.FEEDLOT_LEVEL}, FEED_EFFICIENCY {settings.FEED_EFFICIENCY}, CONVERGENCE {settings.CONVERGENCE})", flush=True)
-            feedlot_coefficients = (
-                pd.read_csv(Path(settings.INPUT_DIR) / 'feedlot_coefficients.csv')
-                .set_index(['BASE_YEAR', 'LEVEL', 'FEED_EFFICIENCY', 'CONVERGENCE', 'TYPE'])
+            gain_share = (
+                pd.read_csv(Path(settings.INPUT_DIR) / 'feedlot_gain_share.csv')
+                .set_index(['SCENARIO', 'ITEM', 'YEAR'])
+                .sort_index()
+                .loc[(settings.FEEDLOT_LEVEL, 'beef meat'), 'VALUE']
+            )
+            g_base = gain_share.loc[settings.YR_CAL_BASE]
+            offland_share = ((gain_share - g_base) / (1 - g_base)).clip(lower=0)
+            offland_share[offland_share.index <= settings.YR_CAL_BASE] = 0.0
+            self.FEEDLOT_BEEF_OFFLAND_SHARE = offland_share                       # fraction of beef meat demand, by year
+            feed_ghg = (
+                pd.read_csv(Path(settings.INPUT_DIR) / 'feedlot_feed_ghg.csv')
+                .set_index(['FEED_EFFICIENCY', 'CONVERGENCE', 'TYPE'])
                 .sort_index()
             )
-            run = (settings.YR_CAL_BASE, settings.FEEDLOT_LEVEL, settings.FEED_EFFICIENCY, int(settings.CONVERGENCE))
-            self.FEEDLOT_BEEF_OFFLAND_SHARE = (                                   # fraction of beef meat demand, by year
-                feedlot_coefficients.loc[(*run, 'beef_offland')]
-                .set_index('YEAR')['VALUE']
-            )
+            run = (settings.FEED_EFFICIENCY, int(settings.CONVERGENCE))
             self.FEEDLOT_FEED_PER_T_BEEF = (                                      # t of feed per t of off-land beef
-                feedlot_coefficients.loc[(*run, 'feed')]
+                feed_ghg.loc[(*run, 'feed')]
                 .pivot(index='ITEM', columns='YEAR', values='VALUE')
             )
             self.FEEDLOT_GHG_PER_T_BEEF = (                                       # t CO2e per t of off-land beef
-                feedlot_coefficients.loc[(*run, 'ghg')]
+                feed_ghg.loc[(*run, 'ghg')]
                 .pivot(index='ITEM', columns='YEAR', values='VALUE')
             )
 

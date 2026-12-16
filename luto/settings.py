@@ -85,8 +85,8 @@ DEMAND_REANCHOR_TO_BASE_YEAR = False
 # Productivity trend; 
 PRODUCTIVITY_TREND = 'BAU'           # 'BAU', 'LOW', 'MEDIUM', 'HIGH', 'VERY_HIGH'
 
-# Feedlot module: 'off', or the level of the feedlot share of the beef herd, 'Low', 'Medium', 'High' or 'Very_High'.
-# Reads input/feedlot_coefficients.csv, copied from LUTO_INPUT_2026 Xinhao_build/PROCESSED/Feedlot_coefficients/.
+# Feedlot module: 'off', or the scenario of cattle on feed, 'Low', 'Medium' or 'High'. Reads input/feedlot_gain_share.csv
+# and input/feedlot_feed_ghg.csv, copied from LUTO_INPUT_2026 Jinzhu_build/PROCESSED/Feedlot_gain_share/ and Feedlot_feed_and_GHG/.
 FEEDLOT_LEVEL = 'off'
 FEEDLOT_PRICE_DEMAND = 'total'     # With DYNAMIC_PRICE, the beef meat demand the price multiplier follows: 'onland', the
                                     # demand the beef land uses meet (the feedlot beef lowers it, as for any on-land
