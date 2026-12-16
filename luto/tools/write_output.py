@@ -662,6 +662,29 @@ def write_dvar_area(data: Data, yr_cal: int, path: str | Path) -> str:
 
 # ── Quantity ─────────────────────────────────────────────────────────────────
 
+def write_feedlot(data: Data, yr_cal: int, path: Path) -> None:
+    """feedlot_<yr_cal>.csv of the feedlot module (settings.FEEDLOT_LEVEL): the beef meat demand, the part supplied off
+    the land by feedlot weight gain and the part the beef land uses meet (t), the extra feed of each crop commodity (t),
+    and the feedlot-stage emissions of each type (t CO2e)."""
+    feedlot_beef = data.FEEDLOT_BEEF.sel(year=yr_cal).item()
+    onland_beef = data.DEMAND_C.sel(Commodity='beef meat', year=yr_cal).item()
+    emission = data.OFF_LAND_GHG_EMISSION.sel(year=yr_cal)
+    emission = emission.isel(emission=emission['Commodity'].values == 'beef meat (feedlot)')
+    rows = [
+        ('beef', 'beef meat demand', onland_beef + feedlot_beef, 't'),
+        ('beef', 'beef meat supplied off the land (feedlot weight gain)', feedlot_beef, 't'),
+        ('beef', 'beef meat met by the beef land uses', onland_beef, 't'),
+        *[('feed', commodity, data.FEEDLOT_FEED.sel(Commodity=commodity, year=yr_cal).item(), 't')
+          for commodity in data.FEEDLOT_FEED['Commodity'].values],
+        *[('ghg', emission_type, value, 't CO2e')
+          for emission_type, value in zip(emission['Emission Type'].values, emission.values)],
+    ]
+    pd.DataFrame(rows, columns=['Type', 'Item', 'Value', 'Unit']).assign(
+        Level=settings.FEEDLOT_LEVEL,
+        Year=yr_cal,
+    ).to_csv(path / f'feedlot_{yr_cal}.csv', index=False)
+
+
 def write_quantity(data: Data, yr_cal: int, path: str | Path) -> str:
     """The production (t or kL a year) of every commodity: the comparison with demand (quantity_comparison, from the
     stored Production), the region table (quantity_production_t_separate.csv: both region levels and AUSTRALIA, ag /
@@ -678,6 +701,10 @@ def write_quantity(data: Data, yr_cal: int, path: str | Path) -> str:
         """The mosaic layer at `labels` of a file write_dvar_and_mosaic_map wrote."""
         with xr.open_dataset(path / file_name) as dvar_file:
             return cfxr.decode_compress_to_multi_index(dvar_file, 'layer')['data'].sel(**labels).values
+
+    # ── Feedlot module: the beef supplied off the land, its feed and its emissions ──
+    if settings.FEEDLOT_LEVEL != 'off':
+        write_feedlot(data, yr_cal, path)
 
     # ── Production against demand (not the base year: no earlier year to compare) ──
     if yr_cal > data.YR_CAL_BASE:

@@ -495,6 +495,43 @@ class Data:
         self.BECCS_REV_MULTS = pd.read_excel(cost_mult_excel, "BECCS revenue multiplier", index_col="Year")["BECCS_revenue_multiplier"].to_dict()
         self.FENCE_COST_MULTS = pd.read_excel(cost_mult_excel, "Fencing cost multiplier", index_col="Year")["Fencing_cost_multiplier"].to_dict()
 
+        # Feedlot module (settings.FEEDLOT_LEVEL). The weight cattle gain in feedlots grows on feed bought off the farm,
+        # not on the beef land uses, so the beef meat it adds is supplied off the land, like the OFF_LAND_COMMODITIES.
+        # feedlot_gain_share.csv gives g(t), the share of beef that is feedlot carcass gain, for the level of the run.
+        # The base-year beef yields already contain the feedlot gain of the base year, so only the change moves off the
+        # land: (g(t) - g_base) / (1 - g_base), 0 up to the base year and never negative. feedlot_feed_ghg.csv gives, for
+        # the food demand setting of the run, the extra crop feed (TYPE feed, crop commodity x year) and the
+        # feedlot-stage emissions (TYPE ghg, emission x year) per tonne of feedlot carcass gain. They are applied to the
+        # demand and to the off-land emissions below.
+        if settings.FEEDLOT_LEVEL != 'off':
+            if settings.FEEDLOT_LEVEL not in ('Low', 'Medium', 'High'):
+                raise ValueError(f"FEEDLOT_LEVEL must be 'off', 'Low', 'Medium' or 'High', not {settings.FEEDLOT_LEVEL!r}")
+            print(f"├── Loading feedlot coefficients ({settings.FEEDLOT_LEVEL}, FEED_EFFICIENCY {settings.FEED_EFFICIENCY}, CONVERGENCE {settings.CONVERGENCE})", flush=True)
+            gain_share = (
+                pd.read_csv(Path(settings.INPUT_DIR) / 'feedlot_gain_share.csv')
+                .set_index(['SCENARIO', 'ITEM', 'YEAR'])
+                .sort_index()
+                .loc[(settings.FEEDLOT_LEVEL, 'beef meat'), 'VALUE']
+            )
+            g_base = gain_share.loc[settings.YR_CAL_BASE]
+            offland_share = ((gain_share - g_base) / (1 - g_base)).clip(lower=0)
+            offland_share[offland_share.index <= settings.YR_CAL_BASE] = 0.0
+            self.FEEDLOT_BEEF_OFFLAND_SHARE = offland_share                       # fraction of beef meat demand, by year
+            feed_ghg = (
+                pd.read_csv(Path(settings.INPUT_DIR) / 'feedlot_feed_ghg.csv')
+                .set_index(['FEED_EFFICIENCY', 'CONVERGENCE', 'TYPE'])
+                .sort_index()
+            )
+            run = (settings.FEED_EFFICIENCY, int(settings.CONVERGENCE))
+            self.FEEDLOT_FEED_PER_T_BEEF = (                                      # t of feed per t of off-land beef
+                feed_ghg.loc[(*run, 'feed')]
+                .pivot(index='ITEM', columns='YEAR', values='VALUE')
+            )
+            self.FEEDLOT_GHG_PER_T_BEEF = (                                       # t CO2e per t of off-land beef
+                feed_ghg.loc[(*run, 'ghg')]
+                .pivot(index='ITEM', columns='YEAR', values='VALUE')
+            )
+
 
 
         ###############################################################
@@ -1520,6 +1557,39 @@ class Data:
                 print(f"│   │   {commodity:<24}{ratio:8.3f}", flush=True)
             self.DEMAND_C = self.DEMAND_C * production_over_demand
 
+        # Feedlot module: the share of beef meat demand grown on feedlot feed is supplied off the land, so it leaves the
+        # demand the beef land uses must meet, and the crop feed it eats joins the crop demand. Both come after the
+        # AusTIMES multipliers and the re-anchoring, so the feedlot beef is a share of the beef demand the solver would
+        # otherwise meet, and the feed is not scaled by them a second time.
+        if settings.FEEDLOT_LEVEL != 'off':
+            years = self.DEMAND_C['year'].values
+            beef_demand = self.DEMAND_C.sel(Commodity='beef meat').copy()
+            offland_share = xr.DataArray(
+                self.FEEDLOT_BEEF_OFFLAND_SHARE.loc[years].to_numpy(),
+                dims=['year'],
+                coords={'year': years},
+            )
+            feed_per_t_beef = xr.DataArray(
+                self.FEEDLOT_FEED_PER_T_BEEF.loc[:, years].to_numpy(),
+                dims=['Commodity', 'year'],
+                coords={
+                    'Commodity': self.FEEDLOT_FEED_PER_T_BEEF.index.values,
+                    'year': years,
+                },
+            )
+            self.FEEDLOT_BEEF = (beef_demand * offland_share).drop_vars('Commodity')   # t of beef meat a year, supplied off the land
+            self.FEEDLOT_FEED = feed_per_t_beef * self.FEEDLOT_BEEF              # t of each crop commodity a year
+            feed_commodities = self.FEEDLOT_FEED['Commodity'].values
+            self.DEMAND_C.loc[{'Commodity': 'beef meat'}] = beef_demand - self.FEEDLOT_BEEF
+            self.DEMAND_C.loc[{'Commodity': feed_commodities}] = (
+                self.DEMAND_C.sel(Commodity=feed_commodities) + self.FEEDLOT_FEED
+            ).clip(min=0)
+            yr_last = int(years.max())
+            print(f"│   ├── Feedlot beef supplied off the land in {yr_last}: {self.FEEDLOT_BEEF.sel(year=yr_last).item():,.0f} t "
+                  f"({offland_share.sel(year=yr_last).item():.1%} of beef meat demand); extra feed (t):", flush=True)
+            for commodity in feed_commodities:
+                print(f"│   │   {commodity:<24}{self.FEEDLOT_FEED.sel(Commodity=commodity, year=yr_last).item():14,.0f}", flush=True)
+
         # The demand the solver reads (row_inputs, the demand rows' rhs), float32 as it has always been
         self.DEMAND_C = self.DEMAND_C.astype(np.float32)
 
@@ -1552,6 +1622,37 @@ class Data:
 
         # The emissions of every (emission, year): the off-land demand of its commodity x its intensity (tCO2e)
         self.OFF_LAND_GHG_EMISSION = self.DEMAND_OFFLAND.sel(Commodity=intensity['Commodity']) * intensity
+
+        # Feedlot module: the feedlot stage of the off-land beef emits enteric methane and manure emissions, added as an
+        # off-land commodity of its own. Its feed grows, and emits, on the crop land of the model. Years without on-land
+        # demand (DEMAND_C) cannot be solved, so their feedlot beef is 0.
+        if settings.FEEDLOT_LEVEL != 'off':
+            years = self.OFF_LAND_GHG_EMISSION['year'].values
+            type_and_gas = self.FEEDLOT_GHG_PER_T_BEEF.index.str.extract(r'^(.*?)\s*\((.*?)\)')
+            feedlot_intensity = xr.DataArray(
+                self.FEEDLOT_GHG_PER_T_BEEF.loc[:, years].to_numpy(),
+                dims=['emission', 'year'],
+                coords={
+                    'year': years,
+                    'Commodity': ('emission', np.full(len(type_and_gas), 'beef meat (feedlot)')),
+                    'Emission Type': ('emission', type_and_gas[0].to_numpy()),
+                    'Emission Source': ('emission', type_and_gas[1].to_numpy()),
+                },
+            )
+            feedlot_beef = self.FEEDLOT_BEEF.reindex(year=years, fill_value=0)
+            feedlot_emission = (feedlot_intensity * feedlot_beef).transpose('emission', 'year')
+            offland_emission = self.OFF_LAND_GHG_EMISSION.transpose('emission', 'year')
+            self.OFF_LAND_GHG_EMISSION = xr.DataArray(                           # the rows of both, on the same years
+                np.concatenate([offland_emission.values, feedlot_emission.values]),
+                dims=['emission', 'year'],
+                coords={
+                    'year': years,
+                    **{
+                        label: ('emission', np.concatenate([offland_emission[label].values, feedlot_intensity[label].values]))
+                        for label in ('Commodity', 'Emission Type', 'Emission Source')
+                    },
+                },
+            )
 
         # Their total per year: what the GHG cap must leave room for
         self.OFF_LAND_GHG_EMISSION_C = self.OFF_LAND_GHG_EMISSION.sum('emission')
@@ -2481,9 +2582,16 @@ class Data:
         if yr_cal in self.DEMAND_ELASTICITY_MUL:
             return self.DEMAND_ELASTICITY_MUL[yr_cal]
 
-        # Get demand delta (0-based ratio)
-        demand_base_year = self.DEMAND_C.sel(year=self.YR_CAL_BASE)
-        demand_target_year = self.DEMAND_C.sel(year=yr_cal)
+        # Get demand delta (0-based ratio). With the feedlot module and FEEDLOT_PRICE_DEMAND 'total', the beef meat
+        # demand is the on-land demand plus the feedlot beef supplied off the land.
+        demand = self.DEMAND_C
+        if settings.FEEDLOT_LEVEL != 'off' and settings.FEEDLOT_PRICE_DEMAND == 'total':
+            demand = demand.copy()
+            demand.loc[{'Commodity': 'beef meat'}] = demand.sel(Commodity='beef meat') + self.FEEDLOT_BEEF
+        elif settings.FEEDLOT_LEVEL != 'off' and settings.FEEDLOT_PRICE_DEMAND != 'onland':
+            raise ValueError(f"FEEDLOT_PRICE_DEMAND must be 'onland' or 'total', not {settings.FEEDLOT_PRICE_DEMAND!r}")
+        demand_base_year = demand.sel(year=self.YR_CAL_BASE)
+        demand_target_year = demand.sel(year=yr_cal)
         delta_demand = (demand_target_year - demand_base_year) / demand_base_year
 
         # Early return when DYNAMIC_PRICE is off: the multiplier is 1, so the supply delta below — the target year's
