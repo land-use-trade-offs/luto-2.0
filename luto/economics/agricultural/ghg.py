@@ -707,7 +707,7 @@ def get_beef_hir_effect_g_mrj(data: Data, yr_idx, separate=False):
     # GHG abatement from livestock density reduction
     for lm_idx, lm in enumerate(data.LANDMANS):
         for j_idx, lu in enumerate(land_uses):
-            destocking[lm_idx, :, j_idx] -= sum_sources(get_ghg_lvstk(data, lu, lm, yr_idx)) * settings.HIR_PRODUCTIVITY_CONTRIBUTION
+            destocking[lm_idx, :, j_idx] -= sum_sources(get_ghg_lvstk(data, lu, lm, yr_idx)) * (1 - settings.HIR_PRODUCTIVITY_CONTRIBUTION)     # the share of the stock removed
 
     parts = {'Regrowth carbon': regrowth, 'Destocking livestock emissions': destocking}
     return parts if separate else sum_parts(parts)
@@ -739,7 +739,7 @@ def get_sheep_hir_effect_g_mrj(data: Data, yr_idx, separate=False):
     # GHG abatement from livestock density reduction
     for lm_idx, lm in enumerate(data.LANDMANS):
         for j_idx, lu in enumerate(land_uses):
-            destocking[lm_idx, :, j_idx] -= sum_sources(get_ghg_lvstk(data, lu, lm, yr_idx)) * settings.HIR_PRODUCTIVITY_CONTRIBUTION
+            destocking[lm_idx, :, j_idx] -= sum_sources(get_ghg_lvstk(data, lu, lm, yr_idx)) * (1 - settings.HIR_PRODUCTIVITY_CONTRIBUTION)     # the share of the stock removed
 
 
     parts = {'Regrowth carbon': regrowth, 'Destocking livestock emissions': destocking}

@@ -499,8 +499,8 @@ def get_beef_hir_effect_c_mrj(data: Data, yr_idx: int):
             ag_cost_r = get_cost_lvstk(data, lu, lm, yr_idx).values.sum(axis=1)  # This is all costs, not just quantity cost
             c_mrj_effects[m, :, j_idx] += (settings.HIR_PRODUCTIVITY_CONTRIBUTION - 1) * ag_cost_r
 
-    # Maintenance cost per hectare
-    mainten_cost_rj = (settings.BEEF_HIR_MAINTENANCE_COST_PER_HA_PER_YEAR * data.DOLLAR_FACTOR * data.REAL_AREA.values)[:,None] * (1 - settings.HIR_PRODUCTIVITY_CONTRIBUTION)
+    # Maintenance cost per hectare of HIR, whole: it does not scale with the stock removed
+    mainten_cost_rj = (settings.BEEF_HIR_MAINTENANCE_COST_PER_HA_PER_YEAR * data.DOLLAR_FACTOR * data.REAL_AREA.values)[:,None]
     cost_mrj = c_mrj_effects + mainten_cost_rj
 
     
@@ -529,8 +529,8 @@ def get_sheep_hir_effect_c_mrj(data: Data, yr_idx: int):
             ag_cost_r = get_cost_lvstk(data, lu, lm, yr_idx).values.sum(axis=1)  # This is all costs, not just quantity cost
             c_mrj_effects[m, :, j_idx] += (settings.HIR_PRODUCTIVITY_CONTRIBUTION - 1) * ag_cost_r
 
-    # Maintenance cost per hectare
-    mainten_cost_rj = (settings.SHEEP_HIR_MAINTENANCE_COST_PER_HA_PER_YEAR * data.DOLLAR_FACTOR * data.REAL_AREA.values)[:,None] * (1 - settings.HIR_PRODUCTIVITY_CONTRIBUTION)
+    # Maintenance cost per hectare of HIR, whole: it does not scale with the stock removed
+    mainten_cost_rj = (settings.SHEEP_HIR_MAINTENANCE_COST_PER_HA_PER_YEAR * data.DOLLAR_FACTOR * data.REAL_AREA.values)[:,None]
     cost_mrj = c_mrj_effects + mainten_cost_rj
     
     return cost_mrj
