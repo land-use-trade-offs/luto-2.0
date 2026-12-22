@@ -84,7 +84,7 @@ DEMAND_REANCHOR_TO_BASE_YEAR = False
 
 # Demand source for the on-land commodities. 'BESPOKE' (default): demand_projections.nc for every commodity, as before.
 # 'ABARES': the commodities in DEMAND_ABARES_MAP_FILE follow the ABARES Agricultural Commodities series built by
-# luto/tools/abares_demand.py; the rest keep the projections above. Each mapped path is base-year production x the series / its mean
+# input/Nick_build/scripts/abares_demand.py; the rest keep the projections above. Each mapped path is base-year production x the series / its mean
 # over DEMAND_ABARES_ANCHOR, on one of three bases:
 #   'production' (crops): from DEMAND_ABARES_FIRST_YEAR to DEMAND_ABARES_LAST_YEAR; after it, demand_projections.nc's own growth
 #                (PRODUCTION, without the demand multipliers);
@@ -93,8 +93,8 @@ DEMAND_REANCHOR_TO_BASE_YEAR = False
 #   'exports'    (live sheep): ABARES's live export numbers, held at the last year's value after it.
 # The years between the base year and the first year are interpolated geometrically.
 DEMAND_SOURCE = 'BESPOKE'                      # 'ABARES' or 'BESPOKE'
-DEMAND_ABARES_FILE = 'demand_abares.csv'       # relative to INPUT_DIR, or an absolute path
-DEMAND_ABARES_MAP_FILE = 'demand_abares_map.csv'
+DEMAND_ABARES_FILE = 'Nick_build/abares_demand/demand_abares.csv'  # relative to INPUT_DIR, or an absolute path
+DEMAND_ABARES_MAP_FILE = 'Nick_build/abares_demand/demand_abares_map.csv'
 DEMAND_ABARES_ANCHOR = (2017, 2025)            # financial years, inclusive: the production calibration window
 DEMAND_ABARES_FIRST_YEAR = 2028                # first year on the ABARES series (FY2027-28); the years before it are interpolated
 DEMAND_ABARES_LAST_YEAR = 2031                 # last year of the ABARES outlook

@@ -2239,7 +2239,7 @@ class Data:
 
     def get_abares_demand(self, demand_c: xr.DataArray):
         """The demand of the commodities in settings.DEMAND_ABARES_MAP_FILE on the ABARES series (settings.DEMAND_ABARES_FILE,
-        from luto/tools/abares_demand.py); the other commodities keep demand_c. demand_c is DEMAND_C, a DataArray over
+        from input/Nick_build/scripts/abares_demand.py); the other commodities keep demand_c. demand_c is DEMAND_C, a DataArray over
         (Commodity, year); the result has its dims and coords. For each mapped commodity c, with P the base-year production
         (BASE_YR_production_t), I its series and A = mean I(DEMAND_ABARES_ANCHOR):
           - DEMAND_ABARES_FIRST_YEAR to DEMAND_ABARES_LAST_YEAR: P x I(y) / A, x pi(y) / pi(base) on the 'herd' basis (pi: the per-head

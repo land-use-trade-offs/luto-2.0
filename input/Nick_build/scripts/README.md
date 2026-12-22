@@ -35,6 +35,7 @@ Each dataset folder's `README.md` gives the raw data's source and link, the rele
 
 | Script | Builds | Run (from the repository root) | Third-party packages |
 |---|---|---|---|
+| `abares_demand.py` | [abares_demand/](../abares_demand/README.md) for the optional ABARES demand source, independent of the base map build | `python input/Nick_build/scripts/abares_demand.py [--offline]` | pandas, openpyxl |
 | `ghg_targets.py` | `ghg_targets/`: the split GHG target series (NIR 2024, DCCEEW 2025) | `python input/Nick_build/scripts/ghg_targets.py --out input/Nick_build/ghg_targets --scope-matrix input/Nick_build/ghg_targets/scope_matrix.csv [--cache DIR]` | pandas, openpyxl |
 | `ag_mgt_caps.py` | `ag_mgt_caps/`: observed ag-management adoption caps, existing HIR project cells (CER register, CEA files, ABS 4627.0); with `--lumap` and `--base-year 2021`, `ag_mgt_caps_2021/` on the 2020-21 map | `python input/Nick_build/scripts/ag_mgt_caps.py --out input/Nick_build/ag_mgt_caps --input input --cache input/Nick_build/ag_mgt_caps_cache`; 2021: add `--lumap input/Nick_build/livestock_map/lumap.nc --base-year 2021` and `--out input/Nick_build/ag_mgt_caps_2021` | numpy, pandas, xarray, geopandas, rasterio, shapely, xlrd (pandas reads the ABS `.xls` with it) |
 | `stubble_dse.py` | `stubble_dse/`: the stubble carrying rate LUTO reads (`STUBBLE_DSE_FILE`): Nick's raw rate, 0 on cells without sheep per-head data | `python input/Nick_build/scripts/stubble_dse.py --raw <Nick's raw file> --input input --out input/Nick_build/stubble_dse` | numpy, xarray |

@@ -6,7 +6,7 @@ Sources (public, downloaded at run time, sha256-checked against pinned values):
     z = projection) and the Statistical tables workbook (history from 1970-71 or 1985-86; actuals to 2024-25).
   - ABARES Agricultural Commodities, December quarter 2026, Statistical tables workbook: Table 8 'Canola' for FY2023 to FY2025 only
     (HIST_OVERRIDE). March's Table 8 carries the marketing-year values (1 November to 31 October) for those years; December's are
-    the crop-year revision. Not downloaded: read from the cache by its pinned sha256 (no url pinned).
+    the crop-year revision.
 
 Method. One series per LUTO demand line, by financial year (FY2021 = 2020-21):
   1. History from the Statistical tables to FY2025: Table 8 production (crops, kt) and Table 10 livestock numbers (beef cattle,
@@ -16,12 +16,12 @@ Method. One series per LUTO demand line, by financial year (FY2021 = 2020-21):
      outlook's growth from FY2025. Where the outlook's FY2025 differs from the history's by more than 1 per cent (a definition or
      unit difference, e.g. dairy cows in thousands), the outlook is rescaled to the history at FY2025.
   3. Every row is located by its label, asserted at run time, so a changed workbook layout stops the build.
-Outputs in --out: demand_abares.csv (series x FY), demand_abares_map.csv (LUTO commodity, basis 'production' or 'herd', series),
-provenance_abares_demand.csv (last). Live sheep use the 'exports' basis. Unmapped commodities keep the bespoke projections.
+Outputs in --out: demand_abares.csv (series x FY), demand_abares_map.csv (commodity, basis, series) and provenance.csv.
+Live sheep use the 'exports' basis. Unmapped commodities keep the bespoke projections.
 
 Run as a plain script from the repo root (no luto imports):
 
-    python luto/tools/abares_demand.py --out input --cache DIR [--offline]
+    python input/Nick_build/scripts/abares_demand.py [--offline]
 
 Dependencies: pandas, openpyxl. Output values are deterministic.
 """
@@ -30,6 +30,7 @@ import hashlib
 import os
 import re
 import urllib.request
+from pathlib import Path
 
 import pandas as pd
 
@@ -39,7 +40,8 @@ SOURCES = {   # name: (url, sha256 of the raw file)
                '8c6ed0a2b1a7dcd8ea47f767cc9b45d10b3649ebf0b1c6964d0066cf258b7c10'),
     'stats': (ABARES + '3/03_AgCommodities202603_Stats_v1.0.0.xlsx',
               'f36dfecad0dc5b70102717a281a2fe761cba9c6f5d3830dd2f67df2a5ebc0970'),
-    'stats_dec': (None, '45322fac11bb77445942d6934d7e66b3f846ab3b6e1a1efb481422426f834381'),
+    'stats_dec': ('https://daff.ent.sirsidynix.net.au/client/en_AU/search/asset/1038801/3',
+                  '45322fac11bb77445942d6934d7e66b3f846ab3b6e1a1efb481422426f834381'),
 }
 NOTE = 'ABARES 2026, Agricultural commodities: March quarter 2026, CC BY 4.0'
 NOTE_DEC = 'ABARES 2026, Agricultural commodities: December quarter 2026, statistical tables, CC BY 4.0'
@@ -82,7 +84,7 @@ def fetch(name, cache, offline):
     url, sha = SOURCES[name]
     path = os.path.join(cache, sha + '.xlsx')
     if not os.path.exists(path):
-        if offline or url is None:
+        if offline:
             raise FileNotFoundError(f'{name}: {path} not in the cache and --offline given')
         os.makedirs(cache, exist_ok=True)
         req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
@@ -90,8 +92,8 @@ def fetch(name, cache, offline):
         got = hashlib.sha256(data).hexdigest()
         if got != sha:
             raise ValueError(f'{name}: sha256 {got} does not match the pinned {sha}')
-        open(path, 'wb').write(data)
-    got = hashlib.sha256(open(path, 'rb').read()).hexdigest()
+        Path(path).write_bytes(data)
+    got = hashlib.sha256(Path(path).read_bytes()).hexdigest()
     if got != sha:
         raise ValueError(f'{name}: cached file sha256 {got} does not match the pinned {sha}')
     return path
@@ -142,8 +144,9 @@ def build(stats, tables, stats_dec):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--out', required=True)
-    ap.add_argument('--cache', required=True)
+    root = Path(__file__).resolve().parents[1]
+    ap.add_argument('--out', type=Path, default=root / 'abares_demand')
+    ap.add_argument('--cache', type=Path, default=root / '_cache')
     ap.add_argument('--offline', action='store_true')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
@@ -152,15 +155,17 @@ def main():
     series.to_csv(os.path.join(a.out, 'demand_abares.csv'))
     m = pd.DataFrame([dict(commodity=c, basis=b, series=s) for c, (b, s) in COMMODITY_MAP.items()])
     m.to_csv(os.path.join(a.out, 'demand_abares_map.csv'), index=False)
-    prov = [dict(kind='source', item=n, url=SOURCES[n][0], sha256=SOURCES[n][1], note='sha256 of raw file',
-                 source=NOTE_DEC if n == 'stats_dec' else NOTE) for n in SOURCES]
+    prov = [dict(kind='script', item=Path(__file__).name, url='', sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                 note='build script', source='')]
+    prov += [dict(kind='source', item=n, url=SOURCES[n][0], sha256=SOURCES[n][1], note='sha256 of raw file',
+                  source=NOTE_DEC if n == 'stats_dec' else NOTE) for n in SOURCES]
     prov += [dict(kind='override', item=f'{k}: {sh} row {r} ({lab}), FY{ys[0]}-FY{ys[-1]}', url='', sha256=SOURCES['stats_dec'][1],
                   note='history replaced from stats_dec', source=NOTE_DEC) for k, (sh, r, lab, ys) in HIST_OVERRIDE.items()]
     for f in ('demand_abares.csv', 'demand_abares_map.csv'):
-        prov.append(dict(kind='output', item=f, url='', sha256=hashlib.sha256(open(os.path.join(a.out, f), 'rb').read()).hexdigest(),
+        prov.append(dict(kind='output', item=f, url='', sha256=hashlib.sha256((a.out / f).read_bytes()).hexdigest(),
                          note='content sha256', source=''))
     prov += [dict(kind='note', item=n, url='', sha256='', note='', source='') for n in notes]
-    pd.DataFrame(prov).to_csv(os.path.join(a.out, 'provenance_abares_demand.csv'), index=False)
+    pd.DataFrame(prov).to_csv(a.out / 'provenance.csv', index=False)
     print(f'demand_abares.csv: {len(series)} series, FY{series.columns[1]}-FY{series.columns[-1]}; map {len(m)} commodities')
     for n in notes:
         print(' ', n)
