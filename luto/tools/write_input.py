@@ -828,7 +828,7 @@ def option_label(**values) -> str:
     return '|'.join(f'{OPTION_SHORT_NAMES[name]}={value}' for name, value in values.items())
 
 
-def get_input_cache_dir() -> str:
+def get_input_cache_dir() -> Path:
     """The ONE folder of the input cache: input/_cache/report_inputs_RES<n>_v<version>. It is not built again for
     another set of settings: the inputs every option changes are all in it, and the others are those of the settings
     in force when it was built (listed in its DONE.json). Delete the folder, or raise INPUT_CACHE_VERSION, to build
@@ -1543,7 +1543,7 @@ def build_input_cache(themes=None):
     return cache_dir
 
 
-def rebuild_input_cache_themes(themes: list) -> str:
+def rebuild_input_cache_themes(themes: list) -> Path:
     """Rebuild some themes of the input cache (names of INPUT_THEMES, e.g. ['Biodiversity']) and leave the rest as it
     is: for a change to the input files or the writer of one theme. About 7 minutes for a theme without options
     (the model data is loaded either way), against 20 for the whole cache. Reports already built keep the inputs
@@ -1557,7 +1557,7 @@ def rebuild_input_cache_themes(themes: list) -> str:
     return ensure_input_cache(themes)
 
 
-def ensure_input_cache(themes=None) -> str:
+def ensure_input_cache(themes=None) -> Path:
     """The folder of the input cache (its `data` is what a report copies), built first if it is not there: in a
     process of its own, because the build loads the model data at another resolution. What the build prints goes
     to <the folder>.log, to follow it while it runs (a quarter of an hour or more). `themes`: rebuild these themes
@@ -1570,7 +1570,7 @@ def ensure_input_cache(themes=None) -> str:
     code = (f'import luto.settings as settings; settings.RESFACTOR = {INPUT_CACHE_RESFACTOR}; '
             f'import luto.tools.write_input as write_input; write_input.build_input_cache({themes!r})')
     Path(cache_dir).parent.mkdir(parents=True, exist_ok=True)
-    with open(cache_dir + '.log', 'a') as log:
+    with open(f'{cache_dir}.log', 'a') as log:
         built = subprocess.run([sys.executable, '-u', '-c', code], stdout=log, stderr=subprocess.STDOUT)     # in the repository root, as this process
     if built.returncode != 0 or not all(Path(marker).exists() for marker in markers):
         raise RuntimeError(f'The input cache could not be built: see {cache_dir}.log')
