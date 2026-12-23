@@ -82,7 +82,7 @@ APPLY_DEMAND_MULTIPLIERS = True
 # Off-land commodities keep the file's path. Why: docs/FINDINGS.md, 20261126 ('the demand file does not fit').
 DEMAND_REANCHOR_TO_BASE_YEAR = False
 
-# Demand source for the on-land commodities. 'BESPOKE' (default): demand_projections.nc for every commodity, as before.
+# Demand source for the on-land commodities. 'food demand model' (default): demand_projections.nc for every commodity, as before.
 # 'ABARES': the commodities in DEMAND_ABARES_MAP_FILE follow the ABARES Agricultural Commodities series built by
 # input/Nick_build/scripts/abares_demand.py; the rest keep the projections above. Each mapped path is base-year production x the series / its mean
 # over DEMAND_ABARES_ANCHOR, on one of three bases:
@@ -92,7 +92,7 @@ DEMAND_REANCHOR_TO_BASE_YEAR = False
 #                weighted by base-year production) in every year; after the last year the herd follows DEMAND_ABARES_HERD_AFTER_LAST;
 #   'exports'    (live sheep): ABARES's live export numbers, held at the last year's value after it.
 # The years between the base year and the first year are interpolated geometrically.
-DEMAND_SOURCE = 'BESPOKE'                      # 'ABARES' or 'BESPOKE'
+DEMAND_SOURCE = 'food demand model'            # 'ABARES' or 'food demand model'
 DEMAND_ABARES_FILE = 'Nick_build/abares_demand/demand_abares.csv'  # relative to INPUT_DIR, or an absolute path
 DEMAND_ABARES_MAP_FILE = 'Nick_build/abares_demand/demand_abares_map.csv'
 DEMAND_ABARES_ANCHOR = (2017, 2025)            # financial years, inclusive: the production calibration window
@@ -229,7 +229,7 @@ OBJECTIVE = 'maxprofit'   # maximise profit (revenue - costs); over-production i
 
 DEMAND_BOUNDS = {
     # Commodities need relaxation
-    'sheep lexp':               [1.0, 1.0],     # BESPOKE only. ABARES uses a zero floor, no cap and zero export revenue from 2029.
+    'sheep lexp':               [1.0, 1.0],     # Food demand model only. ABARES uses a zero floor, no cap and zero export revenue from 2029.
     'sheep meat':               [1.0, 1.0],     # Meat and wool are co-produced in biologically fixed ratios, so either overproduce meat (~2.5 times), or
     'sheep wool':               [0.1, 1.5],     # underproduce wool (0.8 times).
     

@@ -17,7 +17,7 @@ Method. One series per LUTO demand line, by financial year (FY2021 = 2020-21):
      unit difference, e.g. dairy cows in thousands), the outlook is rescaled to the history at FY2025.
   3. Every row is located by its label, asserted at run time, so a changed workbook layout stops the build.
 Outputs in --out: demand_abares.csv (series x FY), demand_abares_map.csv (commodity, basis, series) and provenance.csv.
-Live sheep use the 'exports' basis. Unmapped commodities keep the bespoke projections.
+Live sheep use the 'exports' basis. Unmapped commodities keep the food demand model projections.
 
 Run as a plain script from the repo root (no luto imports):
 

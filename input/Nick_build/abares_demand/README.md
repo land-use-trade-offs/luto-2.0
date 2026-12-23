@@ -1,6 +1,6 @@
 # ABARES demand
 
-The optional `DEMAND_SOURCE = 'ABARES'` uses ten national series for twelve on-land commodities. The default `'BESPOKE'` reads neither file. Unmapped commodities retain their existing paths.
+The optional `DEMAND_SOURCE = 'ABARES'` uses ten national series for twelve on-land commodities. The default `'food demand model'` reads neither file. Unmapped commodities retain their existing paths.
 
 ## Build
 

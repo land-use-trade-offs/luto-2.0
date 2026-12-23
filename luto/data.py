@@ -1525,14 +1525,14 @@ class Data:
             self.DEMAND_C = self.DEMAND_C * production_over_demand
 
         # Demand source (settings.DEMAND_SOURCE): 'ABARES' replaces the mapped commodities' paths with the ABARES series
-        # (get_abares_demand, listed in DEMAND_SOURCE_REPORT); 'BESPOKE' keeps the projections above for every commodity
+        # (get_abares_demand, listed in DEMAND_SOURCE_REPORT); 'food demand model' keeps the projections above for every commodity
         self.DEMAND_SOURCE_REPORT = None
         if settings.DEMAND_SOURCE == 'ABARES':
             self.DEMAND_C, self.DEMAND_SOURCE_REPORT = self.get_abares_demand(self.DEMAND_C)
             print(f"│   ├── Demand source ABARES: {len(self.DEMAND_SOURCE_REPORT)} of {self.DEMAND_C.sizes['Commodity']} commodities "
                   f"on the ABARES series, the rest on demand_projections.nc", flush=True)
-        elif settings.DEMAND_SOURCE != 'BESPOKE':
-            raise ValueError(f"settings.DEMAND_SOURCE must be 'ABARES' or 'BESPOKE', not {settings.DEMAND_SOURCE!r}")
+        elif settings.DEMAND_SOURCE != 'food demand model':
+            raise ValueError(f"settings.DEMAND_SOURCE must be 'ABARES' or 'food demand model', not {settings.DEMAND_SOURCE!r}")
 
         # The demand the solver reads (row_inputs, the demand rows' rhs), float32 as it has always been
         self.DEMAND_C = self.DEMAND_C.astype(np.float32)
