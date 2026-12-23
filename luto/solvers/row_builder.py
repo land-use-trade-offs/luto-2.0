@@ -244,7 +244,7 @@ def get_demand(inputs: RowInputs, cols: xr.Dataset, support: ColSupport):
     Add `N_products` rows, each represeting a commodity's demand constraint.
     See docs/FINDINGS.md, 20260519.
     """
-    print("│   ├── Adding demand constraints (equality where lb==ub, else lower + upper)...")
+    print("│   ├── Adding demand constraints...")
 
     # Get the active products of every ag land use: {ag_idx: [product_idx, ...]} — the unallocated mod/nat are skipped
     lu2pr = {lu: p for lu in range(inputs.n_ag_lus) if (p := np.flatnonzero(inputs.lu2pr_pj[:, lu])).size}
@@ -311,7 +311,11 @@ def get_demand(inputs: RowInputs, cols: xr.Dataset, support: ColSupport):
     for c_idx, c_name in enumerate(inputs.commodity_names):
         lb, ub = settings.DEMAND_BOUNDS[c_name]
         demand = np.float32(inputs.limits['demand'].sel(Commodity=c_name))
-        bounds = [('eq', '=', lb)] if lb == ub else [('lower', '>', lb), ('upper', '<', ub)]
+        if settings.DEMAND_SOURCE == 'ABARES' and c_name == 'sheep lexp':
+            # Live exports are co-produced with sheep meat and wool. Keep the zero floor without a cap.
+            bounds = [('lower', '>', 0.0)]
+        else:
+            bounds = [('eq', '=', lb)] if lb == ub else [('lower', '>', lb), ('upper', '<', ub)]
         for bound, sense, factor in bounds:
             commodity.append(c_idx)
             senses.append(sense)

@@ -93,6 +93,20 @@ class SparseYears(MutableMapping):
         return solution
 
 
+def validate_demand_settings():
+    """Check the run's demand settings before loading inputs or reusing a saved Data object."""
+    if settings.DEMAND_SOURCE == 'food demand model':
+        return
+    if settings.DEMAND_SOURCE != 'ABARES':
+        raise ValueError(f"Unknown DEMAND_SOURCE {settings.DEMAND_SOURCE!r}. Choose 'food demand model' or 'ABARES'.")
+
+    required = {'YR_CAL_BASE': 2021, 'DEMAND_REANCHOR_TO_BASE_YEAR': True, 'APPLY_DEMAND_MULTIPLIERS': False}
+    invalid = [f"{key} = {value!r} (got {getattr(settings, key)!r})"
+               for key, value in required.items() if getattr(settings, key) != value]
+    if invalid:
+        raise ValueError("DEMAND_SOURCE = 'ABARES' requires " + ", ".join(invalid))
+
+
 class Data:
     """
     Contains all data required for the LUTO model to run. Loads all data upon initialisation.
@@ -103,6 +117,7 @@ class Data:
         Sets up output containers (lumaps, lmmaps, etc) and loads all LUTO data, adjusted
         for resfactor.
         """
+        validate_demand_settings()
         # Path for write module - overwrite when provided with a base and target year
         self.path = None
 
@@ -267,6 +282,10 @@ class Data:
         # Price multipliers for livestock and crops over the years.
         self.CROP_PRICE_MULTIPLIERS = pd.read_excel(Path(settings.INPUT_DIR) / "ag_price_multipliers.xlsx", sheet_name="AGEC_CROPS", index_col="Year")
         self.LVSTK_PRICE_MULTIPLIERS = pd.read_excel(Path(settings.INPUT_DIR) / "ag_price_multipliers.xlsx", sheet_name="AGEC_LVSTK", index_col="Year")
+        if settings.DEMAND_SOURCE == 'ABARES':
+            # Both grazing and cereal-stubble sheep use P3. Keep the physical co-product in the demand row.
+            prices = self.LVSTK_PRICE_MULTIPLIERS
+            prices.loc[prices.index >= 2029, 'SHEEP P3'] = 0.0
 
 
 
@@ -1520,6 +1539,14 @@ class Data:
                 print(f"│   │   {commodity:<24}{ratio:8.3f}", flush=True)
             self.DEMAND_C = self.DEMAND_C * production_over_demand
 
+        # Demand source (settings.DEMAND_SOURCE): 'ABARES' replaces the mapped commodities' paths with the ABARES series
+        # (get_abares_demand, listed in DEMAND_SOURCE_REPORT); 'food demand model' keeps the projections above for every commodity
+        self.DEMAND_SOURCE_REPORT = None
+        if settings.DEMAND_SOURCE == 'ABARES':
+            self.DEMAND_C, self.DEMAND_SOURCE_REPORT = self.get_abares_demand(self.DEMAND_C)
+            print(f"│   ├── Demand source ABARES: {len(self.DEMAND_SOURCE_REPORT)} of {self.DEMAND_C.sizes['Commodity']} commodities "
+                  f"on the ABARES series, the rest on demand_projections.nc", flush=True)
+
         # The demand the solver reads (row_inputs, the demand rows' rhs), float32 as it has always been
         self.DEMAND_C = self.DEMAND_C.astype(np.float32)
 
@@ -2197,6 +2224,99 @@ class Data:
         """
         self.ag_man_dvars[yr] = ag_man_dvars
                 
+
+
+    def get_per_head_output_index(self, commodities, years) -> dict:
+        """{commodity: Series by year} of LUTO's per-head output for the livestock commodities, 1 at the base year: the
+        productivity multiplier (PRODUCTIVITY_MUL_xr) of each of the commodity's products and land managements, weighted by
+        the base-year production of that product and land management (AG_L_MRJ x quantity at the base year)."""
+        q0 = ag_quantity.get_quantity_matrices(self, 0)                                   # (m, r, p) at full allocation
+        l2p = np.asarray(self.lu2pr_xr.transpose('lu', 'product').values, dtype=np.float64)
+        p2c = np.asarray(self.pr2cm_xr.transpose('product', 'Commodity').values, dtype=np.float64)
+        base_mp = np.einsum('mrj,jp,mrp->mp', np.asarray(self.AG_L_MRJ, dtype=np.float64), l2p, q0)
+        B = self.YR_CAL_BASE
+
+        def mul(pr, lm, y):
+            prt = 'SHEEP - MODIFIED LAND ' + pr.split()[-1] if pr in self.PR_STUBBLE else pr   # as quantity.get_quantity
+            return float(self.PRODUCTIVITY_MUL_xr.sel(lm=lm, product=prt, year=y).item())
+        out = {}
+        for c in commodities:
+            ci = self.COMMODITIES.index(c)
+            w = {(m, k): base_mp[m, k] for m in range(len(self.LANDMANS)) for k in range(len(self.PRODUCTS))
+                 if p2c[k, ci] > 0 and base_mp[m, k] > 0}
+            tot = sum(w.values())
+            out[c] = pd.Series({y: sum(v * mul(self.PRODUCTS[k], self.LANDMANS[m], y) / mul(self.PRODUCTS[k], self.LANDMANS[m], B)
+                                       for (m, k), v in w.items()) / tot for y in years})
+        return out
+
+
+    def get_abares_demand(self, demand_c: xr.DataArray):
+        """The demand of the commodities in settings.DEMAND_ABARES_MAP_FILE on the ABARES series (settings.DEMAND_ABARES_FILE,
+        from input/Nick_build/scripts/abares_demand.py); the other commodities keep demand_c. demand_c is DEMAND_C, a DataArray over
+        (Commodity, year); the result has its dims and coords. For each mapped commodity c, with P the base-year production
+        (BASE_YR_production_t), I its series and A = mean I(DEMAND_ABARES_ANCHOR):
+          - DEMAND_ABARES_FIRST_YEAR to DEMAND_ABARES_LAST_YEAR: P x I(y) / A, x pi(y) / pi(base) on the 'herd' basis (pi: the per-head
+            output index, get_per_head_output_index);
+          - base year: P; the years between the base year and the first year: geometric from P to the first year's value;
+          - after the last year: 'production', the last year's value x the growth of demand_projections.nc's own PRODUCTION (without
+            the demand multipliers); 'herd', P x H(y) / A x pi(y) / pi(base), H the herd after the last year
+            (settings.DEMAND_ABARES_HERD_AFTER_LAST); 'exports', the last year's value;
+          - years before the base year: unchanged.
+        Returns (demand, report)."""
+        S = pd.read_csv(os.path.join(settings.INPUT_DIR, settings.DEMAND_ABARES_FILE), index_col='series')
+        S = S.drop(columns='unit')
+        S.columns = S.columns.astype(int)
+        cmap = pd.read_csv(os.path.join(settings.INPUT_DIR, settings.DEMAND_ABARES_MAP_FILE))
+        bad = set(cmap.basis) - {'production', 'herd', 'exports'}
+        if bad:
+            raise ValueError(f"{settings.DEMAND_ABARES_MAP_FILE}: unknown basis {sorted(bad)}")
+        B, (a0, a1) = self.YR_CAL_BASE, settings.DEMAND_ABARES_ANCHOR
+        y0, y1 = settings.DEMAND_ABARES_FIRST_YEAR, settings.DEMAND_ABARES_LAST_YEAR
+        if not B < y0 <= y1:
+            raise ValueError(f"DEMAND_ABARES_FIRST_YEAR ({y0}) must be after the base year ({B}) and not after DEMAND_ABARES_LAST_YEAR ({y1})")
+        P = pd.Series(np.asarray(self.BASE_YR_production_t, dtype=np.float64), index=self.COMMODITIES)
+        G = self.DEMAND_DATA['PRODUCTION'].transpose('Commodity', 'year').to_pandas()
+        G.columns = G.columns.astype(int)
+        dc = demand_c.transpose('Commodity', 'year').to_pandas()
+        years = [int(y) for y in dc.columns]
+        herd = [c for c in cmap.commodity[cmap.basis == 'herd']]
+        pi = self.get_per_head_output_index(herd, range(B, max(years) + 1)) if herd else {}
+        mode = settings.DEMAND_ABARES_HERD_AFTER_LAST
+        if mode == 'HOLD':
+            H_after = lambda series, y: S.loc[series, y1]
+        elif mode == 'FILE':                       # hook: an external herd projection, used as growth from the last year
+            F = pd.read_csv(settings.DEMAND_ABARES_HERD_FILE, index_col='series')
+            F.columns = F.columns.astype(int)
+            H_after = lambda series, y: S.loc[series, y1] * F.loc[series, y] / F.loc[series, y1]
+        else:
+            raise ValueError(f"settings.DEMAND_ABARES_HERD_AFTER_LAST must be 'HOLD' or 'FILE', not {mode!r}")
+        out, rep = dc.copy().astype(np.float64), []
+        for r in cmap.itertuples(index=False):
+            c, I = r.commodity, S.loc[r.series]
+            if c not in out.index:
+                raise KeyError(f"{settings.DEMAND_ABARES_MAP_FILE}: commodity {c!r} is not an on-land demand commodity")
+            anchor = I[[y for y in range(a0, a1 + 1)]].mean()
+            ph = (lambda y: pi[c][y] / pi[c][B]) if r.basis == 'herd' else (lambda y: 1.0)
+            v = {y: P[c] * I[y] / anchor * ph(y) for y in range(y0, y1 + 1)}
+            v[B] = P[c]
+            for y in range(B + 1, y0):
+                v[y] = P[c] * (v[y0] / P[c]) ** ((y - B) / (y0 - B)) if P[c] > 0 else v[y0]
+            for y in years:
+                if y > y1:
+                    if r.basis == 'production':
+                        v[y] = v[y1] * G.loc[c, y] / G.loc[c, y1] if G.loc[c, y1] > 0 else v[y1]
+                    elif r.basis == 'herd':
+                        v[y] = P[c] * H_after(r.series, y) / anchor * ph(y)
+                    else:
+                        v[y] = v[y1]
+                if y >= B:
+                    out.loc[c, y] = v[y]
+            rep.append(dict(commodity=c, basis=r.basis, series=r.series, anchor_mean=anchor, demand_base_t=v[B],
+                            demand_first_t=v[y0], demand_last_t=v[y1], demand_2050_t=v.get(2050, np.nan)))
+        res = xr.DataArray(out.to_numpy(), dims=('Commodity', 'year'),
+                           coords={'Commodity': demand_c['Commodity'].values, 'year': demand_c['year'].values})
+        assert list(out.index) == list(demand_c['Commodity'].values) and list(out.columns) == [int(y) for y in demand_c['year'].values]
+        return res.transpose(*demand_c.dims).astype(demand_c.dtype), pd.DataFrame(rep).set_index('commodity')
 
 
     def get_exact_resfactored_lumap_mrj(self):

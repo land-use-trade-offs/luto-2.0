@@ -321,6 +321,9 @@ def write_data(data: Data):
     years = ([data.YR_CAL_BASE] if settings.WRITE_BASE_YEAR else []) + solved
     paths = [f"{data.path}/out_{yr}" for yr in years]
     write_settings(data.path)
+    # Preserve the mapping used by this run even if the input CSV changes before the report is generated.
+    if getattr(data, 'DEMAND_SOURCE_REPORT', None) is not None:
+        data.DEMAND_SOURCE_REPORT.to_csv(Path(data.path) / 'demand_source_report.csv')
     if not years:
         print('No solved year and WRITE_BASE_YEAR is off: nothing to write beyond the settings.', flush=True)
         return

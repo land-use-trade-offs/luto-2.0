@@ -42,7 +42,7 @@ import luto.economics.agricultural.ghg as ag_ghg
 import luto.economics.non_agricultural.ghg as non_ag_ghg
 
 from luto import settings
-from luto.data import Data
+from luto.data import Data, validate_demand_settings
 from luto.solvers.aggregate import check_grouping_settings, group_tables, report_grouping
 from luto.solvers.col_builder import get_cols
 from luto.solvers.rowgen import RowGen
@@ -145,6 +145,7 @@ def run(
         resumed run the reused timestamp makes that the same directory. Useful for
         long NCI jobs that may be wall-time killed.
     """
+    validate_demand_settings()
     if data is None and checkpoint_dir is None:
         raise ValueError("Either `data` must be provided or `checkpoint_dir` must be set to enable checkpoint loading.")
 
@@ -155,6 +156,10 @@ def run(
         resume_year = None
         if checkpoint_dir is not None:
             active_data, resume_year = load_latest_checkpoint(Path(checkpoint_dir), active_data, save_dir)
+
+        has_abares = getattr(active_data, 'DEMAND_SOURCE_REPORT', None) is not None
+        if has_abares != (settings.DEMAND_SOURCE == 'ABARES') or (has_abares and active_data.YR_CAL_BASE != 2021):
+            raise ValueError("Saved data do not match DEMAND_SOURCE or the ABARES base year. Reload the model inputs.")
 
         years = sorted(settings.SIM_YEARS)
         if years[0] < active_data.YR_CAL_BASE:        # nothing else stops it: the first step would run backwards from the base year
@@ -200,6 +205,7 @@ def load_data_from_disk(path: str) -> Data:
     Returns
         Data: `Data` object.
     """
+    validate_demand_settings()
     save_dir = _run_dir(write_timestamp())    # new timestamp: this starts a new run
     set_path()
 
