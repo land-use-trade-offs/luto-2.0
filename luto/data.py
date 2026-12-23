@@ -93,6 +93,20 @@ class SparseYears(MutableMapping):
         return solution
 
 
+def validate_demand_settings():
+    """Check the run's demand settings before loading inputs or reusing a saved Data object."""
+    if settings.DEMAND_SOURCE == 'food demand model':
+        return
+    if settings.DEMAND_SOURCE != 'ABARES':
+        raise ValueError(f"Unknown DEMAND_SOURCE {settings.DEMAND_SOURCE!r}. Choose 'food demand model' or 'ABARES'.")
+
+    required = {'YR_CAL_BASE': 2021, 'DEMAND_REANCHOR_TO_BASE_YEAR': True, 'APPLY_DEMAND_MULTIPLIERS': False}
+    invalid = [f"{key} = {value!r} (got {getattr(settings, key)!r})"
+               for key, value in required.items() if getattr(settings, key) != value]
+    if invalid:
+        raise ValueError("DEMAND_SOURCE = 'ABARES' requires " + ", ".join(invalid))
+
+
 class Data:
     """
     Contains all data required for the LUTO model to run. Loads all data upon initialisation.
@@ -103,6 +117,7 @@ class Data:
         Sets up output containers (lumaps, lmmaps, etc) and loads all LUTO data, adjusted
         for resfactor.
         """
+        validate_demand_settings()
         # Path for write module - overwrite when provided with a base and target year
         self.path = None
 
@@ -1531,8 +1546,6 @@ class Data:
             self.DEMAND_C, self.DEMAND_SOURCE_REPORT = self.get_abares_demand(self.DEMAND_C)
             print(f"│   ├── Demand source ABARES: {len(self.DEMAND_SOURCE_REPORT)} of {self.DEMAND_C.sizes['Commodity']} commodities "
                   f"on the ABARES series, the rest on demand_projections.nc", flush=True)
-        elif settings.DEMAND_SOURCE != 'food demand model':
-            raise ValueError(f"settings.DEMAND_SOURCE must be 'ABARES' or 'food demand model', not {settings.DEMAND_SOURCE!r}")
 
         # The demand the solver reads (row_inputs, the demand rows' rhs), float32 as it has always been
         self.DEMAND_C = self.DEMAND_C.astype(np.float32)

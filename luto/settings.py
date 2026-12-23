@@ -83,6 +83,7 @@ APPLY_DEMAND_MULTIPLIERS = True
 DEMAND_REANCHOR_TO_BASE_YEAR = False
 
 # Demand source for the on-land commodities. 'food demand model' (default): demand_projections.nc for every commodity, as before.
+# ABARES requires YR_CAL_BASE = 2021, DEMAND_REANCHOR_TO_BASE_YEAR = True and APPLY_DEMAND_MULTIPLIERS = False.
 # 'ABARES': the commodities in DEMAND_ABARES_MAP_FILE follow the ABARES Agricultural Commodities series built by
 # input/Nick_build/scripts/abares_demand.py; the rest keep the projections above. Each mapped path is base-year production x the series / its mean
 # over DEMAND_ABARES_ANCHOR, on one of three bases:

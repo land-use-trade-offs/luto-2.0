@@ -637,7 +637,7 @@ window.HomeView = {
     // is highlighted there.
     const ASSUMPTIONS = [
       ['Prices and costs', ['DYNAMIC_PRICE', 'CARBON_PRICES_FIELD', 'CARBON_PRICE_COSTANT', 'AMORTISE_UPFRONT_COSTS', 'DISCOUNT_RATE', 'AMORTISATION_PERIOD', 'TRANSITION_COST_MULT', 'INCLUDE_WATER_LICENSE_COSTS']],
-      ['Objective and demand', ['OBJECTIVE', 'DEMAND_BOUNDS', 'APPLY_DEMAND_MULTIPLIERS']],
+      ['Objective and demand', ['OBJECTIVE', 'DEMAND_SOURCE', 'DEMAND_BOUNDS', 'APPLY_DEMAND_MULTIPLIERS']],
       ['Carbon accounting', ['RISK_OF_REVERSAL']],
       ['Water', ['WATER_CLIMATE_CHANGE_IMPACT', 'WATER_REGION_DEF', 'WATER_STRESS', 'LIVESTOCK_DRINKING_WATER']],
       ['Biodiversity', ['CONNECTIVITY_SOURCE', 'CONNECTIVITY_LB']],
@@ -969,6 +969,7 @@ window.HomeView = {
 
     const ghgOverview = ref(null);           // region level -> region -> [series]
     const demandOverview = ref(null);        // commodity -> [series]: the demand types and 'Production'
+    const abaresCommodities = ref([]);       // names recorded when the run loaded its commodity map
     const selectDemandCommodity = ref('');   // the Demand card shows one commodity: tonnes of different commodities are not added
     const demandCommodities = computed(() => Object.keys(demandOverview.value || {}));
     watch(demandCommodities, (commodities) => { if (!commodities.includes(selectDemandCommodity.value)) selectDemandCommodity.value = commodities[0] ?? ''; });
@@ -1056,17 +1057,27 @@ window.HomeView = {
     };
 
     // ── The drawer of the Demand card: where the demand comes from ─────────────────────────────
-    // LUTO reads its demand from the food demand model of Michalis Hadjikakou (Deakin) and Raymundo Marcos-Martinez
+    // The chart reads the food demand model of Michalis Hadjikakou (Deakin) and Raymundo Marcos-Martinez
     // (CSIRO), repository au.food.demand. (Traced 2026-11-16 from its Scripts/Demand_interventions.R, Functions/
     // Net demand_function.R, Food_supply_scenario_function.R, the EAT_Lancet_* functions, Waste_reduction.R,
     // Feed_module/Food+feed_estimation_function.R, the trade model script and Modelling_assumptions/*.docx; and on
     // the LUTO side from dataprep.py and data.py.)
     const demandDrawer = () => {
+      const abares = settingOf('DEMAND_SOURCE') === 'ABARES';
+      const reanchored = String(settingOf('DEMAND_REANCHOR_TO_BASE_YEAR')) === 'True';
       const multipliersOn = String(settingOf('APPLY_DEMAND_MULTIPLIERS')) === 'True' && settingOf('GHG_EMISSIONS_LIMITS') !== 'off';
       return {
         label: 'Where the demand comes from',
         sections: [
-          { label: 'What it is', text: 'What Australian farms must produce each year, per commodity (tonnes; kL for dairy). Read from the Australian food demand model of Hadjikakou (Deakin) and Marcos-Martinez (CSIRO), repository au.food.demand.' },
+          { label: 'This run', text: abares
+            ? (abaresCommodities.value.length
+              ? 'This run uses ABARES for ' + abaresCommodities.value.join(', ') + '. Other commodities follow the food demand model.'
+              : 'This run uses ABARES. The commodity list was not recorded in this report.')
+            : 'This run uses the food demand model.' },
+          { label: 'What the chart shows', text: 'The original Australian food demand model projections by Hadjikakou (Deakin) and Marcos-Martinez (CSIRO), in tonnes or kL for dairy.'
+            + (abares ? ' The ABARES paths are not plotted.' : '')
+            + (reanchored ? ' The chart precedes scaling to base-year production.' : '')
+            + (multipliersOn ? ' The chart excludes the AusTIMES demand multipliers.' : '') },
           { label: 'The sum', text: 'Demand = domestic use + exports + feed − imports: the lines of the chart (imports below zero).' },
           { label: 'Domestic use', text: 'FAOSTAT food supply per person (from 1961), projected to 2100, × the population of the SSP.' },
           { label: 'Exports and imports', text: 'A gravity trade model per commodity, projected with the GDP and population of the SSP.' },
@@ -1074,12 +1085,13 @@ window.HomeView = {
           { label: 'Imports setting', text: 'Static: the 2010 import share is kept. Trend: it follows the trade projection. Hay and live sheep are never imported.' },
           { label: 'Loss and waste', text: 'The Oceania fractions of Gustavsson et al. (2011): kept (full waste) or halved by the convergence year (half waste).' },
           { label: 'Feed', text: 'Livestock production × feed conversion ratios and Australian feed recipes. Soy and sunflower meal are taken as imported.' },
-          { label: 'Fitted to the land-use map', text: 'The demand model gives a multiplier on 2010, applied to the 2010 production of the LUTO land-use map.' },
-          { label: 'In the model', text: 'One row per commodity: production = demand. Pork, chicken, eggs and aquaculture are off-land: only their emissions count.'
-            + (multipliersOn ? ' In this run sugar, winter cereals and winter oilseeds are also multiplied by the AusTIMES factor; the chart shows the demand before it.' : '') },
+          { label: 'In the model', text: 'Demand bounds determine how closely production must match demand. Pork, chicken, eggs and aquaculture are off-land and only their emissions count.'
+            + (abares ? ' Live sheep exports have a zero floor and no cap. They earn no revenue from 2029.' : '') },
           { label: 'Version', text: 'The demand model is being updated by its authors; the method stays the same in general.' },
         ],
         settings: settingRows([
+          ['DEMAND_SOURCE', 'Which demand paths the run uses. The chart always shows food demand model projections.'],
+          ['DEMAND_REANCHOR_TO_BASE_YEAR', 'Scale on-land demand to production on the base-year map.'],
           ['SSP', 'The climate and socio-economic pathway (245 = SSP2, RCP 4.5). Its first digit picks the demand scenario: the population and GDP behind domestic use and trade.'],
           ['SCENARIO', 'The demand scenario, derived from SSP: not set by hand.'],
           ['DIET_DOM', 'The diet in Australia: BAU, FLX (flexitarian), VEG (vegetarian) or VGN (vegan). Changes domestic use.'],
@@ -1276,9 +1288,9 @@ window.HomeView = {
       const ghgLimit = pointsOf(ghgSeries, 'GHG emission limit');
       const ghgNet = pointsOf(ghgSeries, 'Net emissions');
 
-      // Demand of the selected commodity: its demand types, and what the run has to produce (dashed)
+      // The dashed line is the food demand model's production series from demand_projections.nc.
       const demandParts = (demandOverview.value?.[selectDemandCommodity.value] || []).map(series => series.name === 'Production'
-        ? { name: 'To produce', color: TARGET, dashStyle: 'ShortDash', data: pointsOf([series], series.name) }
+        ? { name: 'Food demand model production', color: TARGET, dashStyle: 'ShortDash', data: pointsOf([series], series.name) }
         : { name: series.name, color: series.color, data: pointsOf([series], series.name) });
 
       // GBF2: the priority degraded area restored, as the solution reaches it
@@ -1409,6 +1421,7 @@ window.HomeView = {
             key: 'demand', accent: METRIC_COLORS['Demand'], title: 'Demand', unit: selectDemandCommodity.value === 'Dairy' ? 'kL' : 't',
             options: demandCommodities.value, option: selectDemandCommodity.value, legend: false,
             series: demandParts,
+            note: 'Food demand model projections' + (abaresCommodities.value.includes(selectDemandCommodity.value) ? ' · This run uses ABARES' : ''),
             drawer: demandDrawer(),
           },
           {
@@ -1705,6 +1718,7 @@ window.HomeView = {
       ensureLanduseLayer(landuseMapEntry.layerPrefix, ['ALL']);
 
       runScenario.value = Object.fromEntries(window['Supporting_info']['model_run_settings'].map(item => [item.parameter, item.val]));
+      abaresCommodities.value = settingOf('DEMAND_SOURCE') === 'ABARES' ? (window['Supporting_info'].abares_commodities || []) : [];
 
       const chartGhg = chartRegister['GHG']['overview']['sum'];
       const chartDemand = chartRegister['Production']['overview']['commodity'];

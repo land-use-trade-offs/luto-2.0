@@ -1441,7 +1441,7 @@ def process_production_data(files, SAVE_DIR, years):
 
     # -------------------- Overview: the demand of each commodity --------------------
     # One commodity at a time, in its own unit (kL for dairy, t for the rest): commodities are never added up.
-    # Per commodity: the demand types (imports below zero) and 'Production', what the run has to produce.
+    # Food demand model only, before re-anchoring, demand multipliers and any ABARES replacements.
     out_dict = {}
     for commodity, df in pd.concat([DEMAND_DATA_long, DEMAND_target], ignore_index=True).groupby('Commodity', sort=False):
         df_wide = groupby_to_records(df.round({'Quantity (tonnes, KL)': 2}), ['Type'], ['name', 'data'], value_cols=('Year', 'Quantity (tonnes, KL)'))
@@ -3904,8 +3904,15 @@ def process_supporting_info_data(SAVE_DIR, years, raw_data_dir):
                 if s not in ecnes_selected_region_species[rl][r]:
                     ecnes_selected_region_species[rl][r].append(s)
 
+    demand_report = Path(raw_data_dir) / 'demand_source_report.csv'
+    abares_commodities = []
+    if demand_report.exists():
+        names = pd.read_csv(demand_report, usecols=['commodity'])['commodity']
+        abares_commodities = names.str.capitalize().str.replace(' lexp', ' live export', regex=False).tolist()
+
     supporting = {
         'model_run_settings': settings_dict,
+        'abares_commodities': abares_commodities,
         'years': years,
         'colors': COLORS,
         'mem_logs': mem_logs_obj,

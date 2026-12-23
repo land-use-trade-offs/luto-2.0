@@ -72,6 +72,20 @@ window.SettingsNotes = {
       ["mincost", "Minimise the cost of meeting demand and the targets."],
     ],
   },
+  DEMAND_SOURCE: {
+    what: "The source of the on-land commodity demand paths used in this run.",
+    options: [
+      ["food demand model", "Use the food demand model projections for all commodities."],
+      ["ABARES", "Use ABARES paths for the mapped commodities. The others keep the food demand model paths."],
+    ],
+    detail: [
+      "ABARES requires the 2021 base, demand re-anchored to base-year production and AusTIMES demand multipliers off.",
+      "The Home demand chart always shows the original food demand model projections.",
+    ],
+  },
+  DEMAND_REANCHOR_TO_BASE_YEAR: {
+    what: "Scale each on-land demand path to match production on the base-year map. Required for ABARES.",
+  },
   DIET_DOM: {
     what: "The diet of Australians, which sets domestic food demand.",
     options: [
@@ -131,7 +145,8 @@ window.SettingsNotes = {
   DEMAND_BOUNDS: {
     what: "How far production may depart from demand, per commodity.",
     detail: [
-      "Each commodity has a lower and an upper multiplier on its demand: [1.0, 1.0] means demand must be met exactly.",
+      "The two multipliers set lower and upper bounds on production. [1.0, 1.0] means demand must be met exactly.",
+      "ABARES overrides the live sheep export bounds with a zero floor and no cap.",
       "Sheep and beef produce several products in fixed proportions (meat, wool, live exports), which cannot all match demand at once, so some of them are given a wider range.",
     ],
   },
